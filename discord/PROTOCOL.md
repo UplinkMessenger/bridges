@@ -125,7 +125,10 @@ time; joining another leaves the first.
   (`maxaveragebitrate`, `usedtx`); packets of three bytes or less count as silence, and after 200 ms of it the
   helper says the person stopped speaking.
 - Events: `voice_states` (`team`): someone came, went or changed in one of the server's voice channels, for
-  `voice_channels` to be asked again. `voice_member` (`person`, and `gone` true when they left): in the call's own
+  `voice_channels` to be asked again. Who is in each channel is taken from VOICE_STATE_UPDATE and also
+  from what Discord says a person's client in their place (voice_states.go): READY_SUPPLEMENTAL's `voice_states` at
+  each connection (READY has none), and PASSIVE_UPDATE_V1 and V2 for a server not subscribed to, which is sent no
+  VOICE_STATE_UPDATE. `voice_member` (`person`, and `gone` true when they left): in the call's own
   channel. `voice_speaking` (`who`, `speaking`). `voice_link` (`who`, `state`): a WebRTC connection's state.
   `voice_ended` (`team`, `channel`, `error`): the call ended other than by `voice_leave` (moved out, disconnected,
   the voice server lost), with words saying why.

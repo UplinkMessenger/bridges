@@ -1259,6 +1259,8 @@ func (a *account) onEvent(raw any) {
 		a.onPresence(ev)
 	case *discordgo.VoiceStateUpdate:
 		a.onVoiceState(ev)
+	case *discordgo.Event:
+		a.onRawEvent(ev)
 	case *discordgo.VoiceServerUpdate:
 		a.onVoiceServer(ev)
 	case *discordgo.TypingStart:

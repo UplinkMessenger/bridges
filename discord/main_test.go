@@ -250,6 +250,9 @@ func (f *fake) Upload(_ context.Context, c chatRef, name, mime string, size int6
 	return "uploads/abc/" + name, nil
 }
 
+func (f *fake) Reactors(_ context.Context, c chatRef, message, emoji string) ([]*discordgo.User, error) {
+	return []*discordgo.User{{ID: annID, Username: "Ann"}}, nil
+}
 func (f *fake) React(_ context.Context, c chatRef, message, emoji string, remove bool) error {
 	f.note("react %s %s %s %v", c.id(), message, emoji, remove)
 	return nil
@@ -618,7 +621,7 @@ func TestMessageOf(t *testing.T) {
 	reply := f.messages[dmID][0]
 	got := encode(t, messageOf(meID, dmID, false, reply))
 	want := `{"chat":"` + dmID + `","group":false,"id":"` + msg2 + `","from":"` + meID + `","name":"Mo Example","mine":true,"ts":` + fmt.Sprint(t0+2000) +
-		`,"text":"see you then","media":[],"quote":{"id":"` + msg1 + `","text":"lunch?"},"reactions":[{"from":"` + meID + `","emoji":"👍"}]}`
+		`,"text":"see you then","media":[],"quote":{"id":"` + msg1 + `","text":"lunch?"},"reactions":[{"from":"` + meID + `","emoji":"👍","count":2,"key":"👍"},{"from":"","emoji":"🎉","count":1,"key":"🎉"}]}`
 	if got != want {
 		t.Fatalf("reply:\n got %s\nwant %s", got, want)
 	}
@@ -832,6 +835,9 @@ func TestSendAndOthers(t *testing.T) {
 		t.Fatalf("attachment: %+v", att)
 	}
 
+	if got, err := do(request{ID: 55, Op: "reactors", To: dmID, Target: msg1, Emoji: "wave:123"}); err != nil || !strings.Contains(encode(t, got), `"name":"Ann"`) {
+		t.Fatalf("reactors: %v %v", got, err)
+	}
 	if _, err := do(request{ID: 5, Op: "react", To: dmID, Target: msg1, Emoji: "❤"}); err != nil {
 		t.Fatal(err)
 	}

@@ -301,10 +301,12 @@ func quoteOf(chat string, q *discordgo.Message) *quoteOut {
 	return out
 }
 
-// reactionOut is one person's reaction to a message.
+// Discord supplies totals and whether the signed-in user is among them.
 type reactionOut struct {
 	From  string `json:"from"`
 	Emoji string `json:"emoji"`
+	Count int    `json:"count"`
+	Key   string `json:"key"`
 }
 
 // messageOut is the protocol's `message`: an entry of `history` and what a `message` event carries. TS is in
@@ -438,8 +440,12 @@ func messageOf(me, chat string, group bool, m *discordgo.Message) messageOut {
 	}
 	for _, r := range m.Reactions {
 		// Discord says who reacted only as a count, and whether the person themselves is among them.
-		if r != nil && r.Me && r.Emoji != nil && me != "" {
-			out.Reactions = append(out.Reactions, reactionOut{From: me, Emoji: emojiText(*r.Emoji)})
+		if r != nil && r.Count > 0 && r.Emoji != nil {
+			from := ""
+			if r.Me {
+				from = me
+			}
+			out.Reactions = append(out.Reactions, reactionOut{From: from, Emoji: emojiText(*r.Emoji), Count: r.Count, Key: r.Emoji.APIName()})
 		}
 	}
 	return out

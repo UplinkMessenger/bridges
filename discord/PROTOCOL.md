@@ -234,3 +234,17 @@ All are Discord's own ids (numbers, as strings), passed back unchanged:
 
 Nothing in the shared protocol is refused outright. What is partial is listed in README.md under "Not yet"; an op
 the helper does not know is answered with an error.
+
+## Conversation controls
+
+A linked status with `conversation_v2` supports `history.around`, strict reply
+references and `entities`. Each entity has a UTF-16 `start` and `length` in
+the displayed text, including the prefix. The `user` is a member ID,
+`channel:<id>` or `role:<id>`. Only selected recipients can notify. A reply
+can also set `notify_author`, which defaults to false. `mention_roles`
+returns a map of mentionable role IDs to names for a team.
+
+`thread_directory` returns visible threads and forums from the server state.
+Archived and locked threads open in Discord. The `thread_sync` event lists
+active child chats and the parent IDs covered by a sync. A missing or empty
+parent list covers the server. `left` invalidates an individual child.

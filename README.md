@@ -1,4 +1,4 @@
-[![Uplink bridges · View the latest CI results](https://raw.githubusercontent.com/UplinkMessenger/Uplink/project-status/uplink-bridges.svg)](https://uplinkmessenger.com/tests/?repo=uplink-bridges)
+[![Uplink bridges · View the latest CI results](https://raw.githubusercontent.com/UplinkMessenger/Uplink/project-status/bridges.svg)](https://uplinkmessenger.com/tests/?repo=bridges)
 
 Connect other chat networks to Uplink. Each Go helper runs as a separate process.
 

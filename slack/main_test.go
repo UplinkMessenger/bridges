@@ -460,12 +460,18 @@ func (s *standIn) calledIn(team, method string) []url.Values {
 // push says [v] on workspace T1's stream.
 func (s *standIn) push(v any) { s.pushTo("T1", v) }
 
-func (s *standIn) pushTo(team string, v any) {
+// streaming waits until the helper has [team]'s live stream open.
+func (s *standIn) streaming(team string) {
+	s.t.Helper()
 	select {
 	case <-s.wsReady[team]:
 	case <-time.After(5 * time.Second):
 		s.t.Fatalf("the helper never opened %s's live stream", team)
 	}
+}
+
+func (s *standIn) pushTo(team string, v any) {
+	s.streaming(team)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ws[team].WriteJSON(v); err != nil {
@@ -1653,6 +1659,7 @@ func TestSignInUnderTheBrowsersName(t *testing.T) {
 	h.ask("sign_in", map[string]any{"cookies": map[string]string{"token": testToken2, "d": testD}, "agent": "curl/8 (not a browser)"})
 	h.ask("chats", nil)
 	h.ask("history", map[string]any{"chat": "T1-C1"})
+	s.streaming("T1")
 	check("signed in")
 	if saved := loadSessions(filepath.Join(folder, "sessions.json")); len(saved) != 2 || saved[0].Agent != safari || saved[1].Agent != "" {
 		t.Fatalf("sessions.json: %+v", saved)
@@ -1670,5 +1677,6 @@ func TestSignInUnderTheBrowsersName(t *testing.T) {
 	h.ev("connected", nil)
 	h.ask("chats", nil)
 	h.ask("history", map[string]any{"chat": "T1-C1"})
+	s.streaming("T1") // it opens beside the answers, and may come after them
 	check("started again")
 }

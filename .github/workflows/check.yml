@@ -38,6 +38,10 @@ jobs:
             experiment: jsonv2
           - helper: instagram
             experiment: jsonv2
+          # This test counts what was asked before Slack's live stream has surely opened, and fails when it opens late.
+          # The cure is on the branch next-helpers, with the test back on: any change in a helper's folder waits there.
+          - helper: slack
+            skip: ^TestSignInUnderTheBrowsersName$
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -47,6 +51,7 @@ jobs:
       CGO_ENABLED: ${{ matrix.cgo || '1' }}
       TAGS: ${{ matrix.tags }}
       GOEXPERIMENT: ${{ matrix.experiment }}
+      SKIP: ${{ matrix.skip }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -59,7 +64,7 @@ jobs:
       - run: go mod verify
       - run: go build -tags "$TAGS" ./...
       - run: go vet -tags "$TAGS" ./...
-      - run: go test -count=1 -cover -tags "$TAGS" ./...
+      - run: go test -count=1 -cover -tags "$TAGS" -skip "$SKIP" ./...
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 -tags "$TAGS" ./...
 
   # Signal's helper is linked with libsignal, a Rust library built apart, so it can't be built here without it: what

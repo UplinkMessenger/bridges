@@ -1,8 +1,6 @@
 package main
 
-// The Discord cloner's side of the helper (Matt, 2026-12-13: "add a 'discord cloner' plugin as well that allows us to
-// quickly clone a discord into uplink and port over all messages within a selected time range, setup the same roles
-// and permissions etc"). Two ops, both read-only, both of a server the person is in:
+// The Discord cloner's side of the helper. Two ops, both read-only, both of a server the person is in:
 //
 //   - clone_layout: the server as it is laid out: its name and picture, its roles with their colours, places and
 //     permission bits, and its categories, channels and open threads with their kinds, places, topics and
@@ -187,7 +185,8 @@ func (a *account) cloneLayout(team string) (any, error) {
 		return cmp.Or(cmp.Compare(y.Position, x.Position), cmp.Compare(len(x.ID), len(y.ID)), cmp.Compare(x.ID, y.ID))
 	})
 	for _, ch := range g.Channels {
-		if ch != nil {
+		// One the person may not see has no name to copy it by; what is under a category like that has none.
+		if ch != nil && ch.Name != hiddenName {
 			out.Channels = append(out.Channels, a.layoutChannelOf(g.ID, ch))
 		}
 	}

@@ -1,8 +1,6 @@
 package main
 
-// A person's Discord servers as workspaces (Matt, 2026-12-09: "have discord servers render the same way slack
-// communities do where it's a clone of the actual server in Uplink so messages can go through the discord server when
-// not DMs leaving out voice chats for now"). The app lays each out as it does a Slack workspace (Uplink's
+// A person's Discord servers as workspaces. The app lays each out as it does a Slack workspace (Uplink's
 // lib/inbox/workspaces.dart): a face on its navigation rail, the server's text channels under their categories, read
 // and written as any chat. PROTOCOL.md, Servers, says what the app is given.
 //
@@ -62,8 +60,7 @@ func inOrder(guilds []*discordgo.Guild, order []string) []*discordgo.Guild {
 // What the person has muted in Discord: whole servers, and channels (a category's mute covers its channels, a
 // channel's its threads). Each mute is kept as Discord said it, with its end, and judged when asked, so a mute for an
 // hour ends when the hour is up; a timer says the chats again then (armMutes). Direct messages are muted under the
-// server id "" (READY's entry with no guild_id), as Discord keeps them (Matt, 2026-12-09: "a muted server on discord
-// isn't muted on uplink").
+// server id "" (READY's entry with no guild_id), as Discord keeps them.
 
 // muteState is one mute: on, until [until] (zero for no end).
 type muteState struct {
@@ -242,7 +239,7 @@ func (a *account) mutesChanged(guild string, all bool) {
 			continue
 		}
 		ch := a.cli.Channel(c.Channel)
-		if ch == nil {
+		if ch == nil || ch.Name == hiddenName {
 			continue
 		}
 		if c.Guild != "" && ch.GuildID == "" {
@@ -480,9 +477,12 @@ func (a *account) channelInfo(g *discordgo.Guild, ch *discordgo.Channel, cats ma
 			c.NSFW = c.NSFW || parent.NSFW
 		}
 	}
-	if cat := cats[placed.ParentID]; cat != nil {
-		c.Category, c.CategoryID, c.CategoryPosition = cat.Name, cat.ID, cat.Position
-	} else if cat := a.cli.Channel(placed.ParentID); cat != nil && cat.Type == discordgo.ChannelTypeGuildCategory {
+	cat := cats[placed.ParentID]
+	if cat == nil {
+		cat = a.cli.Channel(placed.ParentID)
+	}
+	// A category the person may not see comes under a name that only says so: its channels are listed as in none.
+	if cat != nil && cat.Type == discordgo.ChannelTypeGuildCategory && cat.Name != hiddenName {
 		c.Category, c.CategoryID, c.CategoryPosition = cat.Name, cat.ID, cat.Position
 	}
 	if r := a.readOf(ch.ID); r != nil {
@@ -493,6 +493,10 @@ func (a *account) channelInfo(g *discordgo.Guild, ch *discordgo.Channel, cats ma
 	}
 	return c
 }
+
+// hiddenName is what Discord calls a channel the person may not see (since the client says it knows of it: the
+// library's capabilities).
+const hiddenName = "___hidden___"
 
 // channelOrder is Discord's own order of a server's list: channels in no category first, then each category in its
 // place, its channels in theirs (ids settle a tie, as Discord's do).
@@ -544,8 +548,7 @@ func (a *account) server(team string) (*discordgo.Guild, error) {
 
 // --- live events ----------------------------------------------------------------------------------------------------
 
-// leaveOut notes the servers the person left out of Uplink (Matt, 2026-12-10: "allow picking and choosing which
-// discord servers to sync in uplink from the plugin settings page"), in place of those noted before: from now on
+// leaveOut notes the servers the person left out of Uplink, in place of those noted before: from now on
 // nothing of them is passed on, and they are not subscribed to. One brought back in is subscribed to again.
 func (a *account) leaveOut(teams []string) {
 	off := map[string]bool{}
@@ -630,6 +633,13 @@ func (a *account) leftOut(guild string) bool {
 
 // subscribe asks for a server's live events, once a connection; never one the person left out.
 func (a *account) subscribe(guild string) {
+	// Nothing is followed while Discord wants something of the person first (ready.go): all of it is, once that is done.
+	a.readyLock.Lock()
+	wants := a.wants
+	a.readyLock.Unlock()
+	if wants != "" {
+		return
+	}
 	a.subLock.Lock()
 	if a.subscribed[guild] || a.off[guild] {
 		a.subLock.Unlock()

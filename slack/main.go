@@ -82,6 +82,7 @@ type request struct {
 	ID        int64             `json:"id"`
 	Op        string            `json:"op"`
 	Cookies   map[string]string `json:"cookies"`
+	Agent     string            `json:"agent"`
 	Chat      string            `json:"chat"`
 	Before    string            `json:"before"`
 	// Optional, beside `before`: that message's time (ms). Taken and not needed: a Slack message's id is its time.
@@ -237,16 +238,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "--dir is needed")
 		os.Exit(2)
 	}
-	setup(os.Stderr)
+	closeLog := setup(os.Stderr)
+	defer closeLog()
 	serve(os.Stdin)
 }
 
 // setup makes the session's folder and the log: [errOut] (Uplink's developer log) and slack.log beside the session,
 // never stdout.
-func setup(errOut io.Writer) {
+func setup(errOut io.Writer) func() {
 	_ = os.MkdirAll(dir, 0o700)
-	log = zerolog.New(quietLog{zerolog.MultiLevelWriter(errOut, openLog("slack.log"))}).With().Timestamp().Logger().Level(zerolog.InfoLevel)
+	logFile := openLog("slack.log")
+	log = zerolog.New(quietLog{zerolog.MultiLevelWriter(errOut, logFile)}).With().Timestamp().Logger().Level(zerolog.InfoLevel)
 	out.SetEscapeHTML(false)
+	return func() { _ = logFile.Close() }
 }
 
 // serve says the helper is ready, answers what [in] asks until it closes, then lets the session go.
@@ -390,7 +394,7 @@ func live(a *account) bool {
 func newAccount(s session, cli *slack.Client) *account {
 	versioned := cli != nil
 	if cli == nil {
-		cli = slack.New(s.Token, clientOptions(s.Cookies)...)
+		cli = slack.New(s.Token, clientOptions(s.Cookies, s.Agent)...)
 	}
 	return &account{s: s, cli: cli, versioned: versioned, subs: map[string]bool{}}
 }
@@ -419,9 +423,8 @@ func start(a *account) {
 func (a *account) connect() {
 	ctx, cancel := context.WithCancel(bg())
 	var opts []slack.RTMOption
-	if wsDialer != nil {
-		d := *wsDialer
-		opts = append(opts, slack.RTMOptionDialer(&d))
+	if d := streamDialer(a.s.Agent); d != nil {
+		opts = append(opts, slack.RTMOptionDialer(d))
 	}
 	rtm := a.cli.NewRTM(opts...)
 	mu.Lock()
@@ -640,14 +643,15 @@ func status() map[string]any {
 // signIn takes the browser's token and cookies, asks Slack whose they are (which is also the check that it takes
 // them), keeps the session and connects. The workspace is the one the token is for: a new one is added beside those
 // signed in to already, and one signed in to already is replaced.
-func signIn(ctx context.Context, given map[string]string) (any, error) {
+func signIn(ctx context.Context, given map[string]string, agent string) (any, error) {
 	signLock.Lock()
 	defer signLock.Unlock()
 	token, cookies, err := credentials(given)
 	if err != nil {
 		return nil, err
 	}
-	cli := slack.New(token, clientOptions(cookies)...)
+	agent = cleanAgent(agent)
+	cli := slack.New(token, clientOptions(cookies, agent)...)
 	if fetchVersion {
 		if err := cli.FetchVersionData(ctx); err != nil {
 			log.Warn().Err(err).Msg("Slack's website version")
@@ -678,6 +682,7 @@ func signIn(ctx context.Context, given map[string]string) (any, error) {
 		Handle:     me.Handle,
 		Token:      token,
 		Cookies:    cookies,
+		Agent:      agent,
 	}
 	a := newAccount(s, cli)
 	// Kept first, then put among the workspaces: what is kept is never less than what runs.
@@ -760,7 +765,7 @@ func do(r request) (any, error) {
 	case "status":
 		return status(), nil
 	case "sign_in":
-		return signIn(ctx, r.Cookies)
+		return signIn(ctx, r.Cookies, r.Agent)
 	case "unlink":
 		return nil, unlink(strings.TrimSpace(r.Team))
 	}
@@ -931,6 +936,10 @@ func (a *account) do(ctx context.Context, r request) (result any, failure error)
 		}
 	}
 	switch r.Op {
+	case "recap_chats":
+		return a.recapChats(ctx, r.Cursor)
+	case "recap_roots":
+		return a.recapRoots(ctx, r.BeforeTS, r.Cursor)
 	case "chats":
 		return a.chats(ctx)
 	case "history":
@@ -1706,7 +1715,11 @@ func (a *account) history(ctx context.Context, ch, before string, lean ...bool) 
 			page = append(page, m.Msg)
 		}
 	}
-	return map[string]any{"messages": a.messagesOf(ctx, ch, page), "more": more}, nil
+	oldest := ""
+	if len(resp.Messages) > 0 {
+		oldest = resp.Messages[len(resp.Messages)-1].Timestamp
+	}
+	return map[string]any{"messages": a.messagesOf(ctx, ch, page), "more": more, "before": oldest}, nil
 }
 
 // messagesOf puts messages of channel [ch] into the protocol's shape, oldest first: those to show, with everyone

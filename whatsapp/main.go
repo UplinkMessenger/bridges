@@ -1,4 +1,5 @@
-// Uplink's WhatsApp helper (README.md, PROTOCOL.md). MPL-2.0, as whatsmeow, on which it is built.
+// SPDX-License-Identifier: AGPL-3.0-only
+// Uplink's WhatsApp helper (README.md, PROTOCOL.md). Built on whatsmeow (MPL-2.0).
 //
 // Matt, 2026-11-17: "enable whatsapp but warn the user that it's unsupported by whatsapp". It links to the person's
 // WhatsApp account as a linked device, as WhatsApp Web does, and speaks JSON lines over standard input and output, in
@@ -147,7 +148,9 @@ func main() {
 	}
 	_ = os.MkdirAll(dir, 0o700)
 	// whatsmeow's log goes to standard error (Uplink's developer log) and whatsapp.log beside the store; never stdout.
-	log = zerolog.New(quietLog{zerolog.MultiLevelWriter(os.Stderr, openLog("whatsapp.log"))}).With().Timestamp().Logger().Level(zerolog.InfoLevel)
+	logFile := openLog("whatsapp.log")
+	defer logFile.Close()
+	log = zerolog.New(quietLog{zerolog.MultiLevelWriter(os.Stderr, logFile)}).With().Timestamp().Logger().Level(zerolog.InfoLevel)
 	out.SetEscapeHTML(false)
 	// The name WhatsApp shows for this device in Linked devices.
 	store.SetOSInfo(deviceName, [3]uint32{0, 8, 0})

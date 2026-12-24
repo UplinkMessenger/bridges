@@ -33,6 +33,11 @@ jobs:
           - helper: matrix
             tags: goolm
             cgo: "0"
+          # Both are built with Go's newer JSON package, as their READMEs say and as Uplink builds them.
+          - helper: messenger
+            experiment: jsonv2
+          - helper: instagram
+            experiment: jsonv2
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -41,6 +46,7 @@ jobs:
     env:
       CGO_ENABLED: ${{ matrix.cgo || '1' }}
       TAGS: ${{ matrix.tags }}
+      GOEXPERIMENT: ${{ matrix.experiment }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

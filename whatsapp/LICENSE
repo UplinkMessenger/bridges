@@ -7,7 +7,7 @@ General Public License, version 3 only. Uplink runs the helper as a separate
 program. The app and third-party libraries retain their own licences.
 
 Source and build instructions
-https://github.com/UplinkMessenger/Uplink/tree/main/sidecar/whatsapp
+https://github.com/UplinkMessenger/bridges/tree/main/whatsapp
 The accompanying SOURCE.txt identifies the exact revision for a downloaded
 helper. The go.mod and go.sum files identify its dependencies.
 

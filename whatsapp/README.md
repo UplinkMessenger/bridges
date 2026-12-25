@@ -8,7 +8,7 @@ groups and blocking.
 **WhatsApp does not support this.** WhatsApp has no API for other apps and does not allow them; it may suspend or ban
 accounts it finds using unofficial apps. Uplink says so, and asks the person to agree, before linking.
 
-The WhatsApp helper is distributed under [GNU AGPL version 3 only](LICENSE). Its [source](https://github.com/UplinkMessenger/Uplink/tree/main/sidecar/whatsapp)
+The WhatsApp helper is distributed under [GNU AGPL version 3 only](LICENSE). Its [source](https://github.com/UplinkMessenger/bridges/tree/main/whatsapp)
 includes the build instructions and pinned dependencies. It uses [whatsmeow](https://github.com/tulir/whatsmeow)
 by Tulir Asokan and contributors (MPL-2.0), which uses [go.mau.fi/libsignal](https://go.mau.fi/libsignal) (GPLv3).
 It stores keys in SQLite through [mattn/go-sqlite3](https://github.com/mattn/go-sqlite3) (MIT, cgo).

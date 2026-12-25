@@ -4,6 +4,7 @@
 // standard input and output. Requests, each with an "id" its answer carries back:
 //
 //	{"id":1,"op":"status"}                                   → {"linked":bool,"connected":bool,"aci":"…","number":"…","name":"…"}
+//	{"id":1,"op":"ping"}                                     → {"linked":bool,"connected":bool,"answered":bool,"heard":ms,"ms":n,"phone_idle":bool}
 //	{"id":2,"op":"link","name":"Uplink"}            → null, then events "qr" (again every 45 s) and "linked" or "link_failed"
 //	{"id":3,"op":"unlink"}                                   → null; everything forgotten
 //	{"id":4,"op":"contacts"}                                 → [{"aci","name","number","avatar"}…]
@@ -46,6 +47,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -155,6 +157,12 @@ var (
 	connected bool
 	stopLoops context.CancelFunc
 	linking   context.CancelFunc
+
+	// loops is held while signalmeow's receive loops are stopped, which they must not be twice at once.
+	loops sync.Mutex
+	// alive is when Signal last answered (ping), and asking whether an answer is still waited for.
+	alive  life
+	asking atomic.Bool
 )
 
 // say writes one line, an answer or an event, to standard output.
@@ -304,37 +312,78 @@ func start(dev *store.Device) {
 	go connectLoop(ctx, c)
 }
 
-// connectLoop starts the receive loops, retrying with a growing wait as the bridge does, and turns their status into
-// "connected" / "disconnected" / "unlinked".
+// connectLoop keeps [c] connected for as long as it is the client in use, and tells the app how that goes.
 func connectLoop(ctx context.Context, c *signalmeow.Client) {
+	defer guard("connectLoop")
+	followLoops(ctx, c, func(now bool) { setConnected(c, now) }, func() { go unlinked(c) })
+}
+
+// receiver is the part of signalmeow's client that followLoops drives; a test has its own.
+type receiver interface {
+	StartReceiveLoops(ctx context.Context) (chan signalmeow.SignalConnectionStatus, error)
+	StopReceiveLoops() error
+	IsLoggedIn() bool
+}
+
+// startWait is the wait before the [retry]th start again: 2, 4, 8… seconds, never more than two and a half minutes.
+var startWait = func(retry int) time.Duration {
+	return min(time.Duration(2<<min(retry, 7))*time.Second, 150*time.Second)
+}
+
+// followLoops starts the receive loops, retrying with a growing wait as the bridge does, and says as the connection
+// comes up and goes down ([up]) or Signal lets the device go ([out]). The library mends a connection that drops by
+// itself, but gives it up for good after many failures: then the loops are stopped and started afresh.
+func followLoops(ctx context.Context, c receiver, up func(bool), out func()) {
 	for retry := 0; ; retry++ {
+		began := time.Now()
 		statuses, err := c.StartReceiveLoops(ctx)
-		if err == nil {
+		if err != nil {
+			log.Err(err).Msg("start receive loops")
+		} else {
+		following:
 			for s := range statuses {
 				switch s.Event {
 				case signalmeow.SignalConnectionEventConnected:
-					setConnected(c, true)
+					up(true)
 				case signalmeow.SignalConnectionEventDisconnected, signalmeow.SignalConnectionEventError:
-					setConnected(c, false)
+					up(false)
 				case signalmeow.SignalConnectionEventLoggedOut:
-					go unlinked(c)
+					out()
 					return
 				case signalmeow.SignalConnectionEventFatalError:
-					log.Err(s.Err).Msg("fatal connection error")
-					setConnected(c, false)
+					log.Err(s.Err).Msg("fatal connection error; starting the connection afresh")
+					break following
 				}
 			}
+			up(false)
+			if time.Since(began) > 10*time.Minute {
+				retry = 0
+			}
+		}
+		// Its keys gone, signalmeow has let the device go, and says so as an event.
+		if !c.IsLoggedIn() || !stopReceiving(ctx, c) {
 			return
 		}
-		log.Err(err).Msg("start receive loops")
-		// 2, 4, 8… seconds, never more than two and a half minutes.
-		wait := min(time.Duration(2<<min(retry, 7))*time.Second, 150*time.Second)
 		select {
-		case <-time.After(wait):
+		case <-time.After(startWait(retry)):
 		case <-ctx.Done():
 			return
 		}
 	}
+}
+
+// stopReceiving stops what is left of [c]'s loops, so they can be started again: signalmeow will not start a second
+// pair of sockets beside one it still has. False where the client is no longer in use, whose loops stop ends.
+func stopReceiving(ctx context.Context, c receiver) bool {
+	loops.Lock()
+	defer loops.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
+	if err := c.StopReceiveLoops(); err != nil {
+		log.Debug().Err(err).Msg("stop receive loops")
+	}
+	return true
 }
 
 // isConnected is signalmeow's IsConnected, which panics before the sockets exist.
@@ -384,11 +433,14 @@ func stop() {
 		stopLoops()
 		stopLoops = nil
 	}
+	loops.Lock()
 	if err := cli.StopReceiveLoops(); err != nil {
 		log.Debug().Err(err).Msg("stop receive loops")
 	}
+	loops.Unlock()
 	cli = nil
 	connected = false
+	alive.forget()
 }
 
 // unlinked is Signal removing this device: everything is forgotten and the app told.
@@ -449,7 +501,7 @@ func do(r request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(bg(), limit)
 	defer cancel()
-	if r.Op != "status" {
+	if r.Op != "status" && r.Op != "ping" {
 		began := time.Now()
 		log.Info().Str("op", r.Op).Int64("req", r.ID).Msg("asked")
 		defer func() { log.Info().Str("op", r.Op).Int64("req", r.ID).Dur("took", time.Since(began)).Msg("answered") }()
@@ -457,6 +509,8 @@ func do(r request) (any, error) {
 	switch r.Op {
 	case "status":
 		return status(ctx), nil
+	case "ping":
+		return ping(ctx), nil
 	case "link":
 		return nil, link(cmp.Or(r.Name, "Uplink"))
 	case "unlink":
@@ -646,6 +700,71 @@ func status(ctx context.Context) map[string]any {
 	s["number"] = c.Store.Number
 	s["name"] = ownName(ctx, c)
 	return s
+}
+
+// ping asks Signal whether it still answers, as Signal's own apps keep their connection (/v1/keepalive), and says so
+// as [life.tell] does. `phone_idle` is Signal's word that the phone has not been used in a long while, after which it
+// lets go of the devices linked to it. A connection that looks open and gives no answer is opened anew.
+func ping(ctx context.Context) map[string]any {
+	mu.Lock()
+	c, up := cli, connected
+	mu.Unlock()
+	if c == nil || !c.IsLoggedIn() {
+		return alive.tell(false, false)
+	}
+	idle := false
+	if up = up && isConnected(c); up {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if askSignal(ctx, c) {
+			idle = c.AuthedWS.PrimaryDeviceIdle()
+		} else {
+			log.Warn().Msg("Signal gave no answer; opening the connection anew")
+			alive.missed()
+			up = false
+			setConnected(c, false)
+			forceReconnect(c)
+		}
+	}
+	m := alive.tell(true, up)
+	if idle {
+		m["phone_idle"] = true
+	}
+	return m
+}
+
+// askSignal is whether Signal's server answered one request on the connection that receives. The library waits for an
+// answer past its context's end, so it is asked beside this, one at a time.
+func askSignal(ctx context.Context, c *signalmeow.Client) bool {
+	if !asking.CompareAndSwap(false, true) {
+		return true // the one under way says it
+	}
+	done := make(chan bool, 1)
+	began := time.Now()
+	go func() {
+		defer asking.Store(false)
+		defer guard("askSignal")
+		resp, err := c.AuthedWS.SendRequest(ctx, http.MethodGet, "/v1/keepalive", nil, nil)
+		if err != nil || resp == nil {
+			log.Warn().Err(err).Msg("ask Signal")
+			done <- false
+			return
+		}
+		alive.heard(time.Since(began))
+		done <- true
+	}()
+	select {
+	case ok := <-done:
+		return ok
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// forceReconnect closes both sockets, which signalmeow then opens anew at once; it panics where they are being let go.
+func forceReconnect(c *signalmeow.Client) {
+	defer func() { _ = recover() }()
+	c.ForceReconnect()
 }
 
 // ownName is the person's own name: from the account record Signal syncs, else the profile the store holds.

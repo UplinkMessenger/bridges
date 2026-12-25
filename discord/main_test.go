@@ -61,12 +61,15 @@ var (
 
 // fake stands in for Discord: what the gateway described, and a note of every request.
 type fake struct {
-	renewed string                 // the token READY hands over in place of the one used, where it does
-	early   bool                   // READY has not come yet
-	outNow  func()                 // called as Discord is told of a sign-out
-	ready   func(*discordgo.Ready) // what else READY says
-	build   int
-	behind  any // an event that comes right behind READY
+	renewed string // the token READY hands over in place of the one used, where it does
+	early   bool   // READY has not come yet
+	outNow  func() // called as Discord is told of a sign-out
+	// When it last answered a heartbeat, and how long that took.
+	answered time.Time
+	took     time.Duration
+	ready    func(*discordgo.Ready) // what else READY says
+	build    int
+	behind   any // an event that comes right behind READY
 	threadClient
 	mu       sync.Mutex
 	token    string
@@ -158,6 +161,7 @@ func (f *fake) SignOut(context.Context) error {
 func (f *fake) PrivateChannels() []*discordgo.Channel { return f.chans }
 func (f *fake) ReadState() *discordgo.ReadStateList   { return f.reads }
 func (f *fake) Build() int                            { return f.build }
+func (f *fake) Answered() (time.Time, time.Duration)  { return f.answered, f.took }
 func (f *fake) TakeBuild(build int)                   { f.build = build }
 func (f *fake) Heartbeat() *discordgo.HeartbeatSession {
 	hb := discordgo.NewHeartbeatSession()

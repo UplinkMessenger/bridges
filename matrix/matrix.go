@@ -76,6 +76,11 @@ var (
 	// pendingBase is the homeserver an SSO sign-in was begun on, for login_token.
 	pendingBase string
 	firstSync   bool
+	// syncing is whether the last sync was answered.
+	syncing bool
+
+	// alive is when the homeserver last answered (ping).
+	alive life
 )
 
 // bg is a context that carries the helper's log, so mautrix writes to it.
@@ -207,7 +212,7 @@ func start(c *mautrix.Client, s *session) error {
 	if err != nil {
 		return err
 	}
-	syncer := &appSyncer{DefaultSyncer: mautrix.NewDefaultSyncer()}
+	syncer := &appSyncer{DefaultSyncer: mautrix.NewDefaultSyncer(), c: c}
 	// Twenty messages a room on the first sync: enough for each chat's last words without bringing down everything.
 	syncer.FilterJSON = &mautrix.Filter{Room: &mautrix.RoomFilter{Timeline: &mautrix.FilterPart{Limit: 20}}}
 	c.Syncer = syncer
@@ -241,7 +246,8 @@ func start(c *mautrix.Client, s *session) error {
 
 	mu.Lock()
 	cli, helper, db, sess = c, h, raw, s
-	firstSync = true
+	firstSync, syncing = true, false
+	alive.forget()
 	ctx, cancel := context.WithCancel(bg())
 	stopSync = cancel
 	mu.Unlock()
@@ -267,6 +273,7 @@ func syncLoop(ctx context.Context, c *mautrix.Client) {
 			return
 		}
 		log.Err(err).Msg("sync")
+		setSyncing(c, false)
 		select {
 		case <-time.After(10 * time.Second):
 		case <-ctx.Done():
@@ -287,7 +294,8 @@ func stop() {
 	if helper != nil {
 		_ = helper.Close()
 	}
-	cli, helper, db, sess = nil, nil, nil, nil
+	cli, helper, db, sess, syncing = nil, nil, nil, nil, false
+	alive.forget()
 }
 
 // shutdown keeps the rooms and stops, leaving the session and store for the next run.
@@ -574,6 +582,56 @@ func verifyRecoveryKey(ctx context.Context, key string) (map[string]any, error) 
 // appSyncer is mautrix's syncer, telling the app which rooms changed once each sync is through.
 type appSyncer struct {
 	*mautrix.DefaultSyncer
+	c *mautrix.Client
+}
+
+// OnFailedSync says that the server has stopped answering, and leaves how long to wait to mautrix.
+func (s *appSyncer) OnFailedSync(res *mautrix.RespSync, err error) (time.Duration, error) {
+	setSyncing(s.c, false)
+	return s.DefaultSyncer.OnFailedSync(res, err)
+}
+
+// setSyncing says "connected" once a sync is answered and "disconnected" once one is not, each only when it changes,
+// and not for a client no longer in use.
+func setSyncing(c *mautrix.Client, now bool) {
+	mu.Lock()
+	if cli != c || syncing == now {
+		mu.Unlock()
+		return
+	}
+	syncing = now
+	mu.Unlock()
+	if now {
+		emit("connected", nil)
+	} else {
+		emit("disconnected", nil)
+	}
+}
+
+// ping says whether the homeserver still answers, as [life.tell] does. A sync is answered every half a minute; where
+// none was lately, or [now] is asked for, the server is asked who the person is.
+func ping(ctx context.Context, now bool) map[string]any {
+	mu.Lock()
+	c, waiting := cli, resuming
+	mu.Unlock()
+	if c == nil {
+		return alive.tell(waiting, false)
+	}
+	if now || !alive.within(lately) {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		began := time.Now()
+		if _, err := c.Whoami(ctx); err != nil {
+			log.Warn().Err(err).Msg("ask the homeserver")
+			alive.missed()
+		} else {
+			alive.heard(time.Since(began))
+		}
+	}
+	mu.Lock()
+	up := syncing && cli == c
+	mu.Unlock()
+	return alive.tell(true, up)
 }
 
 // changed is the rooms touched since the last sync was through. Guarded by mu.
@@ -582,6 +640,8 @@ var changed = map[id.RoomID]bool{}
 // ProcessResponse runs mautrix's handling of a sync (which fills changed through the handlers below), keeps the rooms,
 // then says "synced" after the first sync of a start and a "room" for each changed room after every later one.
 func (s *appSyncer) ProcessResponse(ctx context.Context, res *mautrix.RespSync, since string) error {
+	alive.heard(0)
+	setSyncing(s.c, true)
 	err := s.DefaultSyncer.ProcessResponse(ctx, res, since)
 	mu.Lock()
 	first := firstSync
@@ -1050,7 +1110,7 @@ func do(r request) (any, error) {
 	ctx, cancel := context.WithTimeout(bg(), limit)
 	defer cancel()
 	// Each request and how long it took, in the developer log; not status, which the app asks often.
-	if r.Op != "status" {
+	if r.Op != "status" && r.Op != "ping" {
 		began := time.Now()
 		log.Info().Str("op", r.Op).Int64("req", r.ID).Msg("asked")
 		defer func() { log.Info().Str("op", r.Op).Int64("req", r.ID).Dur("took", time.Since(began)).Msg("answered") }()
@@ -1058,6 +1118,8 @@ func do(r request) (any, error) {
 	switch r.Op {
 	case "status":
 		return status(ctx), nil
+	case "ping":
+		return ping(ctx, r.Now), nil
 	case "login_password":
 		return loginPassword(ctx, r)
 	case "sso_url":

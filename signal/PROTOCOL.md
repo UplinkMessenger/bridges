@@ -15,6 +15,7 @@ Every request has `id` (a number the app picks) and `op`. Each is answered by on
 | op | fields | result |
 | --- | --- | --- |
 | `status` | | `{"linked": bool, "connected": bool, "aci": "<uuid>", "number": "+1…", "name": "…"}` |
+| `ping` | | `{"linked", "connected", "answered": bool, "heard": <ms>, "ms": <ms>, "phone_idle": bool}`: Signal's server is asked `/v1/keepalive`, as Signal's own apps do; a connection that gives no answer is opened anew. `phone_idle`, where true, is Signal's word that the phone has not been used in a long while, after which it lets go of linked devices |
 | `link` | `name` (the device name Signal shows, "Uplink") | `null` at once; then `qr` and `linked` / `link_failed` events |
 | `unlink` | | `null`; forgets everything |
 | `lookup` | `query` | Accepts one complete username including its numeric suffix or one international phone number. Returns the matching ACI as `id` where discoverable. The result is a list of at most one person. Does not add the person to the address book |

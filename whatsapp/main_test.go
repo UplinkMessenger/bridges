@@ -161,7 +161,12 @@ func TestMediaKind(t *testing.T) {
 // testClient is a whatsmeow client on an in-memory store, linked as +15550100199, never connected.
 func testClient(t *testing.T) *whatsmeow.Client {
 	t.Helper()
-	ct, err := sqlstore.New(context.Background(), "sqlite3", "file:"+t.Name()+"?mode=memory&cache=shared&_foreign_keys=on", nil)
+	return testClientNamed(t, t.Name())
+}
+
+func testClientNamed(t *testing.T, name string) *whatsmeow.Client {
+	t.Helper()
+	ct, err := sqlstore.New(context.Background(), "sqlite3", "file:"+name+"?mode=memory&cache=shared&_foreign_keys=on", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

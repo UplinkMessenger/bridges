@@ -5,6 +5,7 @@
 // answer carries back:
 //
 //	{"id":1,"op":"status"}                                                → {"logged_in","user_id","device_id","homeserver","name","verified"}
+//	{"id":1,"op":"ping","now":false}                                      → {"linked","connected","answered","heard","ms"}
 //	{"id":2,"op":"login_password","homeserver":"matrix.org","user":"@me:matrix.org","password":"…"} → the status, signed in
 //	{"id":3,"op":"sso_url","homeserver":"matrix.org","redirect":"http://127.0.0.1:5123/"} → {"url","homeserver"}
 //	{"id":4,"op":"login_token","token":"…"}                               → the status, signed in
@@ -22,7 +23,7 @@
 //	{"id":15,"op":"logout"}                                               → null; everything forgotten
 //
 // Answers: {"id":1,"ok":true,"result":…} or {"id":1,"ok":false,"error":"…"}. Events, unasked, each with "ev": ready,
-// synced, message, receipt, reaction, redacted, room, room_gone, logged_out.
+// synced, connected, disconnected, message, receipt, reaction, redacted, room, room_gone, logged_out.
 package main
 
 import (
@@ -63,6 +64,8 @@ type request struct {
 	MXC        string          `json:"mxc"`
 	File       json.RawMessage `json:"file"`
 	Thumb      bool            `json:"thumb"`
+	// `ping`: asked by the person, so the server itself is asked.
+	Now bool `json:"now"`
 }
 
 // dir is the --dir flag: where the session, the store, the rooms and the avatars are kept. out is standard output,

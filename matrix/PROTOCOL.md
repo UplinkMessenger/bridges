@@ -19,6 +19,7 @@ Every request has `id` (a number the app picks) and `op`. Each is answered by on
 | op | fields | result |
 | --- | --- | --- |
 | `status` | | `{"logged_in": bool, "user_id": "@me:server", "device_id", "homeserver": "<client API address>", "name": "<display name>", "verified": bool}`; while a kept session waits for the network, `{"logged_in": false, "resuming": true, "user_id"}` |
+| `ping` | optional `now` (bool) | `{"linked", "connected", "answered": bool, "heard": <ms>, "ms": <ms>}`: `connected` is whether the last sync was answered; where none was in two minutes, or with `now`, the server is asked who the person is |
 | `login_password` | `homeserver` (a server name, an address with its scheme, or a user id; empty is matrix.org), `user` (a name or a full `@name:server`), `password` | the status, signed in. The server is found by `.well-known/matrix/client`. Where it is at an `http://` address that is neither this computer's nor its own network's, refused with `insecure server <address>` and nothing sent, unless `insecure` is true: the app asks the person first |
 | `sso_url` | `homeserver`, `redirect` (the address the browser comes back to: the app listens on `http://127.0.0.1:<port>/<secret>`), `insecure` as for `login_password` | `{"url": "<homeserver>/_matrix/client/v3/login/sso/redirect?redirectUrl=…", "homeserver", "password": bool (the server also takes passwords)}`; refused where the server offers no SSO |
 | `login_token` | `token` (the `loginToken` the redirect brought), optional `homeserver` (else the one `sso_url` was asked for) | the status, signed in |
@@ -62,6 +63,7 @@ A **reaction**: `{"room", "id": "$reaction", "target": "$event", "from", "emoji"
 | --- | --- |
 | `ready` | `logged_in` (bool), `resuming` (bool: a kept session waiting for the network) |
 | `synced` | `initial` (bool): the first sync of this run is through; the app asks for `rooms` |
+| `connected` / `disconnected` | the first sync answered after none was; the first one not answered |
 | `message` | a message, as above (from any of the person's devices: `mine` says which are theirs) |
 | `receipt` | `room`, `id` (the event read up to), `from` (who read it; never the person) |
 | `reaction` | a reaction, as above |

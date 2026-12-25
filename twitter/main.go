@@ -7,6 +7,7 @@
 // carries back:
 //
 //	{"id":1,"op":"status"}                                                        → {"linked","connected","me","name","handle"}
+//	{"id":1,"op":"ping","now":false}                                              → {"linked","connected","answered","heard","ms"}
 //	{"id":2,"op":"sign_in","cookies":{"auth_token":"…","ct0":"…"},"passcode":"1234","agent":"Mozilla/5.0 …"} → {"me","name","handle"}, and the event "linked"
 //	{"id":3,"op":"unlink"}                                                        → null; everything kept is forgotten
 //	{"id":4,"op":"chats"}                                                         → [<chat>…], the newest chats
@@ -110,6 +111,8 @@ type request struct {
 	Remove   bool            `json:"remove"`
 	Pointer  json.RawMessage `json:"pointer"`
 	Who      string          `json:"who"`
+	// `ping`: asked by the person, so X itself is asked.
+	Now bool `json:"now"`
 }
 
 // account is one signed-in session: the library's client, the key store and who it is.
@@ -146,6 +149,9 @@ type account struct {
 	goodAt    time.Time
 	// Told when the library has given its live connection up because X refused it.
 	liveRefused chan struct{}
+
+	// When X last answered a request (ping).
+	alive life
 }
 
 var (
@@ -166,6 +172,11 @@ var (
 
 	// How long after a refusal X is asked once more whether it takes the session.
 	recheckAfter = 5 * time.Second
+	// How long an answer from X stands before a `ping` asks for another: X minds being asked too often.
+	askEvery = 10 * time.Minute
+	// How often start looks after the session, and how long a gap between two looks was the computer asleep.
+	lookEvery = time.Minute
+	sleptFor  = 3 * time.Minute
 	// How long after X changes a cookie the session file is written: X changes several at a time, and often.
 	saveAfter = 5 * time.Second
 	// What the library's requests go through: nil for its own, set by the tests to their stand-in for X.
@@ -374,8 +385,10 @@ func start(a *account) {
 		}
 		a.openLive(ctx)
 		// The cookies X turns over, and how far the live stream has got, are kept now and then.
-		tick := time.NewTicker(time.Minute)
+		tick := time.NewTicker(lookEvery)
 		defer tick.Stop()
+		// By the clock on the wall: Go's own stands still while a Mac sleeps.
+		looked := time.Now().Round(0)
 		var again <-chan time.Time
 		for wait := 10 * time.Second; ; {
 			select {
@@ -383,6 +396,15 @@ func start(a *account) {
 				return
 			case <-tick.C:
 				a.keepState(false)
+				now := time.Now().Round(0)
+				if now.Sub(looked) > sleptFor {
+					// The live connection from before a sleep is dead, and the library, which hears nothing back from X,
+					// would only find that out many minutes later.
+					log.Info().Dur("gap", now.Sub(looked)).Msg("awake again; opening the live connection anew")
+					a.openLive(ctx)
+					now = time.Now().Round(0) // opening it takes as long as the network does
+				}
+				looked = now
 			case <-a.liveRefused:
 				// Where X still takes the session, the live connection is tried again, later each time.
 				a.stillOn(ctx)
@@ -404,6 +426,10 @@ func (a *account) openLive(ctx context.Context) {
 
 // onLive is the library saying how its live connection fares. Refused by X, it gives up: start then looks into it.
 func (a *account) onLive(_ uint64, state twittermeow.XChatSocketState, err error) {
+	if state == twittermeow.XChatSocketConnected {
+		a.alive.heard(0)
+	}
+	setConnected(a, state == twittermeow.XChatSocketConnected)
 	if state == twittermeow.XChatSocketBadCredentials && errors.Is(err, twittermeow.ErrCouldNotAuthenticate) {
 		select {
 		case a.liveRefused <- struct{}{}:
@@ -684,7 +710,7 @@ func do(r request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(bg(), limit)
 	defer cancel()
-	if r.Op != "status" {
+	if r.Op != "status" && r.Op != "ping" {
 		began := time.Now()
 		log.Info().Str("op", r.Op).Int64("req", r.ID).Msg("asked")
 		defer func() { log.Info().Str("op", r.Op).Int64("req", r.ID).Dur("took", time.Since(began)).Msg("answered") }()
@@ -692,6 +718,8 @@ func do(r request) (any, error) {
 	switch r.Op {
 	case "status":
 		return status(), nil
+	case "ping":
+		return ping(ctx, r.Now), nil
 	case "sign_in":
 		return signIn(ctx, r.Cookies, r.Passcode, r.Agent)
 	case "unlink":
@@ -716,7 +744,43 @@ func do(r request) (any, error) {
 		}
 		return nil, plain(err)
 	}
+	a.alive.heard(0)
 	return result, nil
+}
+
+// ping says whether X still answers, as [life.tell] does. X is asked who the person is at most every [askEvery], and
+// always where [now] is asked for; a refusal is looked into as any other is (stillOn), so a session X ended is found.
+func ping(ctx context.Context, now bool) map[string]any {
+	a := current()
+	if a == nil {
+		var none life
+		return none.tell(false, false)
+	}
+	if now || !a.alive.within(askEvery) {
+		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		began := time.Now()
+		switch _, err := a.cli.GetCurrentUserProfile(ctx); {
+		case err == nil:
+			a.alive.heard(time.Since(began))
+		case rejected(err):
+			log.Warn().Err(err).Msg("ask X")
+			if a.stillOn(ctx) {
+				a.alive.heard(0)
+			} else {
+				a.alive.missed()
+			}
+		default:
+			log.Warn().Err(err).Msg("ask X")
+			a.alive.missed()
+		}
+	}
+	mu.Lock()
+	mine, up := acct == a, connected
+	mu.Unlock()
+	m := a.alive.tell(mine, up)
+	m["answered"] = mine && a.alive.within(askEvery+lately)
+	return m
 }
 
 // knownOp is whether [op] is one of the ops that need a session: those the account's do answers.

@@ -7,6 +7,7 @@
 // (../ACCOUNT_HELPERS.md). Requests, each with an "id" its answer carries back:
 //
 //	{"id":1,"op":"status"}                                       → {"linked","connected","me","name","handle","workspaces"}
+//	{"id":1,"op":"ping","now":false}                             → {"linked","connected","answered","heard","ms","workspaces"}
 //	{"id":2,"op":"sign_in","cookies":{"d":"xoxd-…","token":"xoxc-…"}} → {"me","name","handle","team",…}, and "linked"
 //	{"id":3,"op":"unlink","team":"T…"}                           → null; that workspace forgotten (all, with no team)
 //	{"id":4,"op":"chats"}                                        → [<chat>…], the chats with the newest messages
@@ -110,6 +111,8 @@ type request struct {
 	All bool `json:"all"`
 	// `active`: whether the person is online in the app (active.go).
 	On bool `json:"on"`
+	// `ping`: asked by the person, so Slack itself is asked.
+	Now bool `json:"now"`
 	// `create_channel`: a private channel.
 	Private bool `json:"private"`
 	// `channel_members`: where the last page ended.
@@ -163,6 +166,8 @@ type account struct {
 	versioned bool
 	// Whether this account's stream is up; guarded by mu.
 	up bool
+	// When Slack last answered for this workspace (ping).
+	alive life
 	// The people whose presence the stream is asked to say (presence_sub), guarded by mu.
 	subs map[string]bool
 	// The workspace's icon as a file once fetched (guarded by mu), and whether team.info has been asked for it
@@ -433,10 +438,22 @@ func (a *account) connect() {
 		cancel()
 		return
 	}
+	if a.stop != nil {
+		a.stop() // the one before it, given up
+	}
 	a.rtm, a.stop = rtm, cancel
 	mu.Unlock()
 	go a.consume(ctx, rtm)
 	go rtm.ManageConnection()
+}
+
+// connectLater opens the live connection again a while after the library has given it up.
+func (a *account) connectLater() {
+	log.Error().Str("team", a.s.Team).Msg("the live connection gave up; trying again in a minute")
+	time.Sleep(reconnectAfterFatal)
+	if live(a) {
+		a.connect()
+	}
 }
 
 // consume hands what the stream says to onEvent until the stream is let go, then reads on until it falls quiet, so
@@ -640,6 +657,62 @@ func status() map[string]any {
 	return map[string]any{"conversation_v2": true, "linked": true, "connected": up, "me": a.s.Me, "name": a.s.Name, "handle": a.s.Handle, "workspaces": ws}
 }
 
+// ping says whether Slack still answers, as [life.tell] does, for all the workspaces together and for each by itself.
+// Where a stream is up its own pings say it. Where one is not, or [now] is asked for, Slack is asked who the person is,
+// which also finds a session that has ended.
+func ping(ctx context.Context, now bool) map[string]any {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var asked sync.WaitGroup
+	for _, a := range accounts() {
+		mu.Lock()
+		up := a.up
+		mu.Unlock()
+		if up && !now && a.alive.within(lately) {
+			continue
+		}
+		asked.Go(func() {
+			defer guard("ping")
+			began := time.Now()
+			_, err := a.cli.AuthTestContext(ctx)
+			switch {
+			case err == nil:
+				a.alive.heard(time.Since(began))
+			case rejected(err):
+				ended(a, err)
+			default:
+				log.Warn().Err(err).Str("team", a.s.Team).Msg("ask Slack")
+				a.alive.missed()
+			}
+		})
+	}
+	asked.Wait()
+	list := accounts()
+	all, up, every := life{}, false, true
+	each := []map[string]any{}
+	for _, a := range list {
+		mu.Lock()
+		on := a.up
+		mu.Unlock()
+		m := a.alive.tell(true, on)
+		m["id"] = a.s.Team
+		delete(m, "linked")
+		each = append(each, m)
+		up = up || on
+		every = every && m["answered"] == true
+		a.alive.lock.Lock()
+		at, took := a.alive.at, a.alive.took
+		a.alive.lock.Unlock()
+		if !at.IsZero() {
+			all.heardAt(at, took)
+		}
+	}
+	m := all.tell(len(list) > 0, up)
+	m["answered"] = len(list) > 0 && every
+	m["workspaces"] = each
+	return m
+}
+
 // signIn takes the browser's token and cookies, asks Slack whose they are (which is also the check that it takes
 // them), keeps the session and connects. The workspace is the one the token is for: a new one is added beside those
 // signed in to already, and one signed in to already is replaced.
@@ -756,7 +829,7 @@ func do(r request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(bg(), limit)
 	defer cancel()
-	if r.Op != "status" {
+	if r.Op != "status" && r.Op != "ping" {
 		began := time.Now()
 		log.Info().Str("op", r.Op).Int64("req", r.ID).Msg("asked")
 		defer func() { log.Info().Str("op", r.Op).Int64("req", r.ID).Dur("took", time.Since(began)).Msg("answered") }()
@@ -764,6 +837,8 @@ func do(r request) (any, error) {
 	switch r.Op {
 	case "status":
 		return status(), nil
+	case "ping":
+		return ping(ctx, r.Now), nil
 	case "sign_in":
 		return signIn(ctx, r.Cookies, r.Agent)
 	case "unlink":
@@ -2005,7 +2080,11 @@ func (a *account) onEvent(ctx context.Context, data any) {
 		return
 	}
 	switch ev := data.(type) {
+	case *slack.LatencyReport:
+		// The stream's own ping, answered every half a minute. How long it took is only known to the second.
+		a.alive.heard(0)
 	case *slack.HelloEvent:
+		a.alive.heard(0)
 		setConnected(a, true)
 		a.resubscribe()
 		if a.helloed.Swap(true) && !ev.Resume {
@@ -2018,7 +2097,17 @@ func (a *account) onEvent(ctx context.Context, data any) {
 			setConnected(a, false)
 		}
 	case *slack.InvalidAuthEvent:
-		ended(a, slack.SlackErrorResponse{Err: "invalid_auth"})
+		// The library says this of any page not found as well, which a network's own sign-in page or a fault at Slack
+		// gives: only where Slack itself says so has the session ended.
+		setConnected(a, false)
+		go func() {
+			defer guard("background")
+			if _, err := a.cli.AuthTestContext(bg()); err != nil && rejected(err) {
+				ended(a, err)
+				return
+			}
+			a.connectLater()
+		}()
 	case *slack.ConnectionErrorEvent:
 		setConnected(a, false)
 		log.Warn().Err(ev.ErrorObj).Msg("the live connection could not be opened; the library tries again")
@@ -2031,13 +2120,9 @@ func (a *account) onEvent(ctx context.Context, data any) {
 		}()
 	case *slack.FatalConnectionErrorEvent:
 		setConnected(a, false)
-		log.Error().Msg("the live connection gave up; trying again in a minute")
 		go func() {
 			defer guard("background")
-			time.Sleep(reconnectAfterFatal)
-			if live(a) {
-				a.connect()
-			}
+			a.connectLater()
 		}()
 	case *slack.MessageEvent:
 		a.onMessage(ctx, ev)

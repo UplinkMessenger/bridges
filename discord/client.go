@@ -82,6 +82,9 @@ type client interface {
 	User(ctx context.Context, id string) (*discordgo.User, error)
 	// Get fetches a file from Discord's servers into [w], no more than [limit] bytes.
 	Get(ctx context.Context, url string, w io.Writer, limit int64) error
+	// Answered is when Discord last answered a heartbeat of the gateway's (one goes every forty seconds or so), and how
+	// long it took; 0 where the last sent is not answered yet.
+	Answered() (at time.Time, took time.Duration)
 	// Heartbeat is the app's "heartbeat session", to keep between runs, and Build the build of Discord's app this client
 	// says it is; TakeBuild has it say the last run's until Discord's page has named the current one.
 	Heartbeat() *discordgo.HeartbeatSession
@@ -180,6 +183,12 @@ func (c *discordClient) Open() error {
 		}
 		return err
 	}
+}
+
+func (c *discordClient) Answered() (time.Time, time.Duration) {
+	c.s.RLock()
+	defer c.s.RUnlock()
+	return c.s.LastHeartbeatAck, c.s.HeartbeatLatency()
 }
 
 func (c *discordClient) Build() int { return discordgo.DroidClientBuildNumber() }

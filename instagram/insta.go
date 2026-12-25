@@ -253,6 +253,19 @@ func status() map[string]any {
 	return map[string]any{"linked": true, "connected": connected, "me": sess.Me, "name": sess.Name, "handle": sess.Handle}
 }
 
+// ping says whether Instagram still answers, as [life.tell] does. Its live connection asks Instagram every ten seconds
+// and is closed once half a minute has gone by without an answer: one that is open has been answered.
+func ping() map[string]any {
+	mu.Lock()
+	linked, up := sess != nil, connected && cli != nil
+	mu.Unlock()
+	var alive life
+	if up {
+		alive.heard(0)
+	}
+	return alive.tell(linked, up)
+}
+
 // client is the signed-in client once requests can be made with it.
 func client() (*instameow.Client, error) {
 	mu.Lock()
@@ -297,7 +310,7 @@ func run(ctx context.Context, c *instameow.Client) {
 				return
 			}
 			absorbMailbox(c, mailbox, true)
-			go c.Connect(ctx)
+			go hold(ctx, c, c.Connect)
 			return
 		}
 		if ctx.Err() != nil {
@@ -315,6 +328,36 @@ func run(ctx context.Context, c *instameow.Client) {
 			return
 		case <-time.After(wait):
 		}
+	}
+}
+
+// holdWait is how long hold waits before it connects again, and holdMost the longest it comes to.
+var holdWait, holdMost = 5 * time.Second, 5 * time.Minute
+
+// hold keeps [c]'s live connection for as long as [c] is the client in use. The library connects again by itself after
+// any failure, but stops where Instagram closes the connection in good order, and nothing else would open it again.
+func hold(ctx context.Context, c *instameow.Client, connect func(context.Context)) {
+	defer guard("hold")
+	for wait := holdWait; ; wait = min(wait*2, holdMost) {
+		began := time.Now()
+		connect(ctx)
+		if ctx.Err() != nil || !isCurrent(c) {
+			return
+		}
+		setConnected(c, false)
+		if time.Since(began) > 10*time.Minute {
+			wait = holdWait
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		// Refused, or told to begin again, it has been replaced meanwhile (restart) or signed out.
+		if !isCurrent(c) {
+			return
+		}
+		log.Info().Msg("Instagram closed the connection; connecting again")
 	}
 }
 
@@ -412,7 +455,7 @@ func signIn(ctx context.Context, given map[string]string) (any, error) {
 	who := map[string]any{"me": s.Me, "name": s.Name, "handle": s.Handle}
 	event("linked", who)
 	absorbMailbox(c, mailbox, true)
-	go c.Connect(live)
+	go hold(live, c, c.Connect)
 	return who, nil
 }
 

@@ -35,6 +35,7 @@ Every request has `id` (a number the app picks) and `op`. No other field of a re
 | op | fields | result |
 | --- | --- | --- |
 | `status` | | `{"linked": bool, "connected": bool, "me": "<own id>", "name": "<shown name>", "handle": "<username or empty>"}` |
+| `ping` | optional `now` (bool: the person asked) | `{"linked", "connected", "answered": bool, "heard": <ms>, "ms": <ms>}`: whether the service still answers. See below |
 | `sign_in` | `cookies` (an object, cookie name → value; Discord's and Slack's session token rides in it as `token`), and for X `passcode` (the 4-digit X Chat passcode, never kept) | `{"me", "name", "handle"}` once the service has taken them (also a `linked` event); an error in words where it has not (a cookie missing: say which; the service asks for a check: say to finish it in the browser and copy again) |
 | `link`, `link_cancel` | | Discord's alone: `null` at once. `link` signs in with a code the person scans with the service's phone app, said in events; `link_cancel` stops it. See [Discord](discord/PROTOCOL.md) |
 | `unlink` | | `null`: signed out here and everything kept forgotten. The browser's own session is not signed out; one the helper made for itself (Discord's `link`) is |
@@ -51,6 +52,25 @@ Every request has `id` (a number the app picks) and `op`. No other field of a re
 | `lookup` | `query`, `team` for Slack | People matching an explicit search on Instagram, Messenger, X or Slack. Each has an `id`, a `name` and optionally a `handle`. No message is sent |
 | `contacts` | `teams`, `query` | Discord's local member search across synced servers. See [Discord](discord/PROTOCOL.md) |
 | `open` | `who` (a person's id), `team` for Slack | `{"id": "<chat id>"}` for Slack, Instagram, Messenger or X. Discord returns the chat object including its `id`. Opens a DM without sending a message |
+
+### Whether the service still answers
+
+A connection can look open long after it has died, so `ping` says when the service itself last answered. `connected` is
+the live connection; `answered` that the service answered lately, by any road; `heard` when it last did, and `ms` how
+long it took (each left out where not known). The app asks every few minutes. How each helper knows (life.go, the same
+file in each):
+
+- **Discord**: from the heartbeats its gateway answers. Nothing more is asked of Discord, `now` or not.
+- **Messenger, Instagram**: from the live connection, which is closed once half a minute goes by without an answer.
+- **Slack**: from its stream's own pings; `auth.test` where a stream is down or `now` is given. Also `workspaces`, a list
+  of `{"id", "connected", "answered", "heard", "ms"}`. `answered` is true where every workspace answered.
+- **X**: from any request it took in the last ten minutes; else, or with `now`, it is asked who the person is.
+- **WhatsApp, Signal, Matrix**: in their own PROTOCOL.md.
+
+An unanswered `ping` is never an error: it is a result whose `answered` is false. A helper from before `ping` answers
+that it does not know the op, and the app then goes by `status`.
+
+Each helper also connects again by itself for as long as the account is signed in, also where its library gives up.
 
 ### Optional ops: Slack only for now
 

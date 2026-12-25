@@ -7,6 +7,7 @@
 // an "id" its answer carries back:
 //
 //	{"id":1,"op":"status"}                                   → {"linked","connected","me","name","handle"}
+//	{"id":1,"op":"ping"}                                     → {"linked","connected","answered","heard"}
 //	{"id":2,"op":"sign_in","cookies":{"c_user":"…","xs":"…","datr":"…"},"site":"facebook"} → {"me","name","handle"}, and a "linked" event
 //	{"id":3,"op":"unlink"}                                   → null; everything forgotten
 //	{"id":4,"op":"chats"}                                    → [<chat>…]
@@ -892,6 +893,19 @@ func status() map[string]any {
 	return map[string]any{"linked": true, "connected": connected && cur != nil, "me": sess.Me, "name": sess.Name, "handle": sess.Handle}
 }
 
+// ping says whether Messenger still answers, as [life.tell] does. Its live connection asks Messenger every ten seconds
+// and is closed once half a minute has gone by without an answer: one that is open has been answered.
+func ping() map[string]any {
+	mu.Lock()
+	linked, up := sess != nil, connected && cur != nil && cur.cli.IsConnected()
+	mu.Unlock()
+	var alive life
+	if up {
+		alive.heard(0)
+	}
+	return alive.tell(linked, up)
+}
+
 // do answers one request within a time limit: a minute, or nearly three for a sign-in or a file. Every op but
 // status, sign_in and unlink needs the connection in use, and waits a while for Messenger's page to load.
 func do(r request) (any, error) {
@@ -901,7 +915,7 @@ func do(r request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(bg(), limit)
 	defer cancel()
-	if r.Op != "status" {
+	if r.Op != "status" && r.Op != "ping" {
 		began := time.Now()
 		log.Info().Str("op", r.Op).Int64("req", r.ID).Msg("asked")
 		defer func() { log.Info().Str("op", r.Op).Int64("req", r.ID).Dur("took", time.Since(began)).Msg("answered") }()
@@ -909,6 +923,8 @@ func do(r request) (any, error) {
 	switch r.Op {
 	case "status":
 		return status(), nil
+	case "ping":
+		return ping(), nil
 	case "sign_in":
 		return signIn(ctx, r)
 	case "unlink":

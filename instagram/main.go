@@ -7,6 +7,7 @@
 // Requests, each with an "id" its answer carries back:
 //
 //	{"id":1,"op":"status"}                                    → {"linked","connected","me","name","handle"}
+//	{"id":1,"op":"ping"}                                      → {"linked","connected","answered","heard"}
 //	{"id":2,"op":"sign_in","cookies":{"sessionid":"…",…}}     → {"me","name","handle"}, and the events "linked", "chat"…, "name"…
 //	{"id":3,"op":"unlink"}                                    → null; everything forgotten
 //	{"id":4,"op":"chats"}                                     → [<chat>…]: the first page of the inbox
@@ -189,6 +190,8 @@ func do(r request) (any, error) {
 	switch r.Op {
 	case "status":
 		return status(), nil
+	case "ping":
+		return ping(), nil
 	case "sign_in":
 		return signIn(ctx, r.Cookies)
 	case "unlink":

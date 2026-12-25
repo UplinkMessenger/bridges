@@ -6,6 +6,7 @@
 // share (../ACCOUNT_HELPERS.md). Requests, each with an "id" its answer carries back:
 //
 //	{"id":1,"op":"status"}                                     → {"linked","connected","me","name","handle"}
+//	{"id":1,"op":"ping"}                                       → {"linked","connected","answered","heard","ms"}
 //	{"id":2,"op":"sign_in","cookies":{"token":"…"}}            → {"me","name","handle"}, and the event "linked"
 //	{"id":2,"op":"link","try":1}                               → null at once; then the events qr, link_scanned,
 //	                                                             link_agreed, link_check, and linked or link_failed
@@ -540,6 +541,19 @@ func status() map[string]any {
 	return is
 }
 
+// ping says whether Discord still answers, as [life.tell] does: from the heartbeats its gateway answers all the while.
+// Nothing is asked of Discord for it, which may ban an account it takes for a program.
+func ping() map[string]any {
+	mu.Lock()
+	a, up := acct, connected
+	mu.Unlock()
+	var alive life
+	if a != nil && up {
+		alive.heardAt(a.cli.Answered())
+	}
+	return alive.tell(a != nil, up)
+}
+
 // told is whether Discord has said yet what the account has (READY, in this run). Until then "no servers" would be a
 // guess, and the app would let go of all it keeps of them.
 func (a *account) told() bool { return a.cli.Me() != nil }
@@ -642,7 +656,7 @@ func do(r request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(bg(), limit)
 	defer cancel()
-	if r.Op != "status" {
+	if r.Op != "status" && r.Op != "ping" {
 		began := time.Now()
 		log.Info().Str("op", r.Op).Int64("req", r.ID).Msg("asked")
 		defer func() { log.Info().Str("op", r.Op).Int64("req", r.ID).Dur("took", time.Since(began)).Msg("answered") }()
@@ -650,6 +664,8 @@ func do(r request) (any, error) {
 	switch r.Op {
 	case "status":
 		return status(), nil
+	case "ping":
+		return ping(), nil
 	case "sign_in":
 		return signIn(r.Cookies)
 	case "link":

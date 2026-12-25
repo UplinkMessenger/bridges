@@ -82,7 +82,7 @@ All are X's own, as strings, passed back unchanged:
 - `who`: asks X for anyone by id.
 - `avatar`: files under `avatars/`, named by a hash of the person and the picture's address; X's picture addresses
   need no cookies.
-- `connected` is said each time the live connection is made; `disconnected` only when the session ends here (README.md).
+- `connected` is said each time the live connection is made; `disconnected` when it goes, and when the session ends here (README.md).
 
 ## Not supported
 

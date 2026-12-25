@@ -6,6 +6,7 @@
 // the same shape as the Signal helper (native/bridges/signal). Requests, each with an "id" its answer carries back:
 //
 //	{"id":1,"op":"status"}                                    → {"linked","connected","jid","number","name"}
+//	{"id":1,"op":"ping"}                                      → {"linked","connected","answered","heard","ms","held"}
 //	{"id":2,"op":"link","name":"Uplink"}             → null, then events "qr" (a new one every ~20 s) and "linked" or "link_failed"
 //	{"id":3,"op":"pair_phone","phone":"+15550100"}            → {"code":"ABCD-EFGH"}: WhatsApp's "Link with phone number instead"
 //	{"id":4,"op":"unlink"}                                    → null; everything forgotten
@@ -119,6 +120,20 @@ var (
 	connected bool
 	linking   context.CancelFunc
 	inflight  sync.WaitGroup
+
+	// alive is when WhatsApp last answered (ping).
+	alive life
+	// held is why WhatsApp will not take the connection for now, in words, and heldTo how long: the zero time where it
+	// did not say, and then nothing is tried until the helper starts again. Guarded by mu.
+	held   string
+	heldTo time.Time
+	// lookEvery is how often keepUp looks at the connection.
+	lookEvery = 30 * time.Second
+	// keepAlive asks WhatsApp's server for the answer its own apps ask for every half minute; a test's own.
+	keepAlive = func(ctx context.Context, c *whatsmeow.Client) bool {
+		ok, _ := c.DangerousInternals().SendKeepAlive(ctx)
+		return ok
+	}
 )
 
 // say writes one line, an answer or an event, to standard output.
@@ -277,13 +292,52 @@ func newClient(dev *store.Device) *whatsmeow.Client {
 // start connects [dev]'s client. Called with mu held.
 func start(dev *store.Device) {
 	c := newClient(dev)
+	// Started with no network, it is to come up once there is one: without this the first failure was the last try.
+	c.InitialAutoReconnect = true
 	cli = c
 	go func() {
 		defer guard("background")
 		if err := c.Connect(); err != nil {
 			log.Err(err).Msg("connect")
 		}
+		keepUp(c)
 	}()
+}
+
+// keepUp connects [c] again where whatsmeow has let the connection go and will not itself: after another copy of this
+// device took its place, a refusal it knows no answer to, or a first connection that failed for a reason of its own.
+// While WhatsApp will not have it ([held]) nothing is tried. It ends with the client.
+func keepUp(c *whatsmeow.Client) {
+	var lost again
+	for {
+		time.Sleep(lookEvery)
+		mu.Lock()
+		use, waits := cli == c, held != "" && (heldTo.IsZero() || time.Now().Before(heldTo))
+		mu.Unlock()
+		if !use {
+			return
+		}
+		if !lost.due(c.IsConnected() || waits, time.Now()) {
+			continue
+		}
+		log.Warn().Msg("the connection was let go; connecting again")
+		if err := c.Connect(); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+			log.Err(err).Msg("connect again")
+		}
+	}
+}
+
+// hold notes that WhatsApp will not take the connection, for [long] (0: until the helper starts again), and why.
+func hold(c *whatsmeow.Client, why string, long time.Duration) {
+	mu.Lock()
+	defer mu.Unlock()
+	if cli != c {
+		return
+	}
+	held, heldTo = why, time.Time{}
+	if long > 0 {
+		heldTo = time.Now().Add(long)
+	}
 }
 
 // stop disconnects the client, if any. Called with mu held.
@@ -298,6 +352,8 @@ func stop() {
 	cli.Disconnect()
 	cli = nil
 	connected = false
+	held, heldTo = "", time.Time{}
+	alive.forget()
 }
 
 // setConnected tells the app when [c]'s connection comes up or goes down: only on a change, and only while [c] is
@@ -309,6 +365,9 @@ func setConnected(c *whatsmeow.Client, now bool) {
 		return
 	}
 	connected = now
+	if now {
+		held, heldTo = "", time.Time{}
+	}
 	mu.Unlock()
 	if now {
 		event("connected", nil)
@@ -374,7 +433,7 @@ func do(r request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(bg(), limit)
 	defer cancel()
-	if r.Op != "status" {
+	if r.Op != "status" && r.Op != "ping" {
 		began := time.Now()
 		log.Info().Str("op", r.Op).Int64("req", r.ID).Msg("asked")
 		defer func() { log.Info().Str("op", r.Op).Int64("req", r.ID).Dur("took", time.Since(began)).Msg("answered") }()
@@ -382,6 +441,8 @@ func do(r request) (any, error) {
 	switch r.Op {
 	case "status":
 		return status(), nil
+	case "ping":
+		return ping(ctx), nil
 	case "link":
 		return nil, link(cmp.Or(r.Name, deviceName))
 	case "pair_phone":
@@ -529,6 +590,42 @@ func status() map[string]any {
 	s["number"] = "+" + c.Store.ID.User
 	s["name"] = c.Store.PushName
 	return s
+}
+
+// ping asks WhatsApp whether it still answers, and says so as [life.tell] does; `held` is why it will not have this
+// device for now, where it said. A connection that looks open and gives no answer is opened anew.
+func ping(ctx context.Context) map[string]any {
+	mu.Lock()
+	c, why := cli, held
+	mu.Unlock()
+	if c == nil || c.Store.ID == nil {
+		return alive.tell(false, false)
+	}
+	if c.IsConnected() {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		began := time.Now()
+		if keepAlive(ctx, c) {
+			alive.heard(time.Since(began))
+			// One keep-alive missed was taken for the connection having gone; this says it has not.
+			if c.IsLoggedIn() {
+				setConnected(c, true)
+			}
+		} else if c.IsConnected() {
+			log.Warn().Msg("WhatsApp gave no answer; opening the connection anew")
+			alive.missed()
+			setConnected(c, false)
+			c.ResetConnection()
+		}
+	}
+	mu.Lock()
+	up := connected
+	mu.Unlock()
+	m := alive.tell(true, up && c.IsConnected())
+	if why != "" && !up {
+		m["held"] = why
+	}
+	return m
 }
 
 // parseJID is a request's chat or person: a full JID ("…@s.whatsapp.net", "…@g.us", "…@lid"), or a phone number.
@@ -861,6 +958,10 @@ func linkRound(ctx context.Context, ct *sqlstore.Container, ready chan struct{})
 				return false, true
 			}
 			event("linked", map[string]any{"jid": id.ToNonAD().String(), "number": "+" + id.User, "name": c.Store.PushName})
+			go func() {
+				defer guard("background")
+				keepUp(c)
+			}()
 			return true, false
 		case whatsmeow.QRChannelTimeout.Event:
 			c.Disconnect()
@@ -1156,15 +1257,25 @@ func once(key string) bool {
 func onEvent(c *whatsmeow.Client, raw any) {
 	defer guard("onEvent")
 	switch evt := raw.(type) {
-	case *events.Connected:
+	case *events.Connected, *events.KeepAliveRestored:
+		alive.heard(0)
 		setConnected(c, true)
 	case *events.Disconnected, *events.KeepAliveTimeout:
 		setConnected(c, false)
 	case *events.StreamReplaced:
 		log.Warn().Msg("another copy of this device connected")
 		setConnected(c, false)
+	case *events.ClientOutdated:
+		log.Error().Msg("WhatsApp no longer takes this version")
+		hold(c, "WhatsApp no longer takes the version Uplink signs in with. Update Uplink to carry on.", 0)
+		setConnected(c, false)
+	case *events.ConnectFailure, *events.StreamError:
+		// Let go of by whatsmeow; keepUp connects again.
+		setConnected(c, false)
 	case *events.TemporaryBan:
 		log.Warn().Str("ban", evt.String()).Msg("temporarily banned")
+		hold(c, evt.String(), cmp.Or(evt.Expire, 24*time.Hour))
+		setConnected(c, false)
 		event("banned", map[string]any{"error": evt.String()})
 	case *events.LoggedOut:
 		go unlinked(c)

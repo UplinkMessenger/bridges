@@ -53,8 +53,6 @@ it drops, sending files (`send_media`), unencrypted X Chat chats, message reques
   x.com first. Signing in with a username and password: cookies only.
 - Chats from before X Chat that X has not moved over, and older history X keeps only in its previous API: only what
   X Chat gives is listed.
-- `disconnected` when the live connection drops: `connected` is said each time it connects and `disconnected` only
-  when the session ends here. (The library does now say when it drops; nothing here listens for it yet.)
 - `delete` in X Chat's unencrypted chats: there X's website can only hide a message from the person, so it is an
   error rather than taking it back for everyone.
 - `send_media` for anything but pictures, GIFs, videos and voice messages; voice messages need ffmpeg on the device,

@@ -763,6 +763,8 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 // serveT2 answers for the second workspace: one channel, #design, with one message; no search for this session.
 func (s *standIn) serveT2(w http.ResponseWriter, method string, form url.Values) {
 	switch method {
+	case "auth.test":
+		reply(w, map[string]any{"team_id": "T2", "user_id": "UZED"})
 	case "client.userBoot":
 		reply(w, map[string]any{"self": testUsers["UZED"], "team": map[string]any{"id": "T2", "name": "Zed Co", "domain": "zedco"}})
 	case "team.info":

@@ -56,6 +56,13 @@ func (l *life) within(d time.Duration) bool {
 	return !l.silent && !l.at.IsZero() && time.Now().Round(0).Sub(l.at.Round(0)) <= d
 }
 
+// after is whether the service answered later than [t].
+func (l *life) after(t time.Time) bool {
+	l.lock.Lock()
+	defer l.lock.Unlock()
+	return l.at.After(t)
+}
+
 // tell is what `ping` answers: whether anyone is signed in, whether the live connection is up, whether the service
 // answered lately, and when it last did (`heard`, ms) and how long it took (`ms`), where either is known.
 func (l *life) tell(linked, up bool) map[string]any {
@@ -72,13 +79,16 @@ func (l *life) tell(linked, up bool) map[string]any {
 }
 
 // again says when to connect again by hand, where the library has let the connection go and will not: a while after it
-// was lost, then after twice as long each time, up to half an hour. Its zero value is ready. Not for two goroutines.
+// was lost, then after twice as long each time, up to half an hour. It begins from the first wait once a connection has
+// stood: one that is taken and lost over and over is not made again as often as at first. Its zero value is ready. Not
+// for two goroutines.
 type again struct {
-	lost time.Time
-	wait time.Duration
+	lost, came time.Time
+	wait       time.Duration
 }
 
-// The first wait, longer than the libraries take to come back by themselves, and the longest.
+// The first wait, longer than the libraries take to come back by themselves, and the longest, which is also how long a
+// connection has to last to have stood.
 const (
 	firstWait = 3 * time.Minute
 	mostWait  = 30 * time.Minute
@@ -87,11 +97,18 @@ const (
 // due is asked now and then with whether the connection is up: true each time it is to be made again.
 func (a *again) due(up bool, now time.Time) bool {
 	if up {
-		*a = again{}
+		if a.came.IsZero() {
+			a.came = now
+		}
+		if now.Sub(a.came) >= mostWait {
+			a.wait = 0
+		}
+		a.lost = time.Time{}
 		return false
 	}
-	if a.wait == 0 {
-		a.lost, a.wait = now, firstWait
+	a.came, a.wait = time.Time{}, max(a.wait, firstWait)
+	if a.lost.IsZero() {
+		a.lost = now
 	}
 	if now.Sub(a.lost) < a.wait {
 		return false

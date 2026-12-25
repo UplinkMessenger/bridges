@@ -129,6 +129,9 @@ var (
 	heldTo time.Time
 	// lookEvery is how often keepUp looks at the connection.
 	lookEvery = 30 * time.Second
+	// replacedFor is how long another copy of this device is left the connection it took: each that takes it back sends
+	// the other away in turn.
+	replacedFor = time.Hour
 	// keepAlive asks WhatsApp's server for the answer its own apps ask for every half minute; a test's own.
 	keepAlive = func(ctx context.Context, c *whatsmeow.Client) bool {
 		ok, _ := c.DangerousInternals().SendKeepAlive(ctx)
@@ -304,10 +307,12 @@ func start(dev *store.Device) {
 	}()
 }
 
-// keepUp connects [c] again where whatsmeow has let the connection go and will not itself: after another copy of this
-// device took its place, a refusal it knows no answer to, or a first connection that failed for a reason of its own.
+// keepUp connects [c] again where whatsmeow has let the connection go and will not itself: some time after another
+// copy of this device took its place, a refusal it knows no answer to, or a first connection that failed for a reason of its own.
 // While WhatsApp will not have it ([held]) nothing is tried. It ends with the client.
 func keepUp(c *whatsmeow.Client) {
+	// That was for the first connection. From here each failed try would leave one more of whatsmeow's own loops behind.
+	c.InitialAutoReconnect = false
 	var lost again
 	for {
 		time.Sleep(lookEvery)
@@ -323,6 +328,14 @@ func keepUp(c *whatsmeow.Client) {
 		log.Warn().Msg("the connection was let go; connecting again")
 		if err := c.Connect(); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
 			log.Err(err).Msg("connect again")
+		}
+		// Let go of while it was connecting: there was nothing to close then.
+		mu.Lock()
+		use = cli == c
+		mu.Unlock()
+		if !use {
+			c.Disconnect()
+			return
 		}
 	}
 }
@@ -592,6 +605,18 @@ func status() map[string]any {
 	return s
 }
 
+// answers is whether WhatsApp answers on [c]'s connection, and how long it took to. It is asked twice: a busy
+// connection, sending a large file say, may be late once, and what it was sending would end with it.
+func answers(ctx context.Context, c *whatsmeow.Client) (time.Duration, bool) {
+	for range 2 {
+		began := time.Now()
+		if keepAlive(ctx, c) {
+			return time.Since(began), true
+		}
+	}
+	return 0, false
+}
+
 // ping asks WhatsApp whether it still answers, and says so as [life.tell] does; `held` is why it will not have this
 // device for now, where it said. A connection that looks open and gives no answer is opened anew.
 func ping(ctx context.Context) map[string]any {
@@ -602,11 +627,10 @@ func ping(ctx context.Context) map[string]any {
 		return alive.tell(false, false)
 	}
 	if c.IsConnected() {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		began := time.Now()
-		if keepAlive(ctx, c) {
-			alive.heard(time.Since(began))
+		if took, ok := answers(ctx, c); ok {
+			alive.heard(took)
 			// One keep-alive missed was taken for the connection having gone; this says it has not.
 			if c.IsLoggedIn() {
 				setConnected(c, true)
@@ -1264,6 +1288,7 @@ func onEvent(c *whatsmeow.Client, raw any) {
 		setConnected(c, false)
 	case *events.StreamReplaced:
 		log.Warn().Msg("another copy of this device connected")
+		hold(c, "Another copy of Uplink is using this WhatsApp sign-in. Uplink will try again in an hour.", replacedFor)
 		setConnected(c, false)
 	case *events.ClientOutdated:
 		log.Error().Msg("WhatsApp no longer takes this version")

@@ -64,13 +64,16 @@ file in each):
 - **Messenger, Instagram**: from the live connection, which is closed once half a minute goes by without an answer.
 - **Slack**: from its stream's own pings; `auth.test` where a stream is down or `now` is given. Also `workspaces`, a list
   of `{"id", "connected", "answered", "heard", "ms"}`. `answered` is true where every workspace answered.
-- **X**: from any request it took in the last ten minutes; else, or with `now`, it is asked who the person is.
+- **X**: from any request it took in the last ten minutes; else, or with `now`, it is asked who the person is. After no
+  answer it is left alone for 2 minutes, then 4, 8 and 10. A refusal here ends the session only where X still refuses ten
+  minutes after the first, with nothing taken in between.
 - **WhatsApp, Signal, Matrix**: in their own PROTOCOL.md.
 
 An unanswered `ping` is never an error: it is a result whose `answered` is false. A helper from before `ping` answers
 that it does not know the op, and the app then goes by `status`.
 
-Each helper also connects again by itself for as long as the account is signed in, also where its library gives up.
+Each helper also connects again by itself for as long as the account is signed in, also where its library gives up. When
+the app closes its end, a helper has 4 seconds to answer what it was asked, write down what it keeps and end.
 
 ### Optional ops: Slack only for now
 

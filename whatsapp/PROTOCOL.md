@@ -23,7 +23,7 @@ Every request has `id` (a number the app picks) and `op`. Each is answered by on
 | op | fields | result |
 | --- | --- | --- |
 | `status` | | `{"linked": bool, "connected": bool, "jid": "…@s.whatsapp.net", "number": "+1…", "name": "<push name>"}` |
-| `ping` | | `{"linked", "connected", "answered": bool, "heard": <ms>, "ms": <ms>, "held": "<words>"}`: WhatsApp's server is asked for the keep-alive its own apps ask for; a connection that gives no answer is opened anew. `held`, where given, is why WhatsApp will not have this device for now (a temporary ban, a version it no longer takes) |
+| `ping` | | `{"linked", "connected", "answered": bool, "heard": <ms>, "ms": <ms>, "held": "<words>"}`: WhatsApp's server is asked for the keep-alive its own apps ask for; a connection that gives no answer twice is opened anew. `held`, where given, is why there is no connection for now (a temporary ban, a version WhatsApp no longer takes, another copy of this device in its place, which is left it for an hour) |
 | `link` | | `null` at once; then `qr` events and `linked` / `link_failed` |
 | `pair_phone` | `phone` (any form, digits taken) | `{"code": "ABCD-EFGH"}` (also a `pair_code` event): typed on the phone in Linked devices › Link a device › Link with phone number instead. Starts linking if none is under way |
 | `unlink` | | `null`; logs out of WhatsApp and forgets everything |

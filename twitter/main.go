@@ -152,6 +152,12 @@ type account struct {
 
 	// When X last answered a request (ping).
 	alive life
+	// When a ping last asked X, how many in a row had no answer, and when the first was refused of those refused since X
+	// last took the session.
+	pingLock sync.Mutex
+	askedAt  time.Time
+	missed   int
+	refused  time.Time
 }
 
 var (
@@ -174,6 +180,8 @@ var (
 	recheckAfter = 5 * time.Second
 	// How long an answer from X stands before a `ping` asks for another: X minds being asked too often.
 	askEvery = 10 * time.Minute
+	// How long until it is asked again after no answer: twice as long each time, up to askEvery.
+	askAgain = 2 * time.Minute
 	// How often start looks after the session, and how long a gap between two looks was the computer asleep.
 	lookEvery = time.Minute
 	sleptFor  = 3 * time.Minute
@@ -442,7 +450,10 @@ func (a *account) onLive(_ uint64, state twittermeow.XChatSocketState, err error
 // while it changes a cookie or has a fault of its own. After a short wait x.com's messages page is loaded once more,
 // and only if that is refused too has the session ended. It answers whether X takes the session: false as well where
 // that could not be learnt (no connection, say), and then the session stays.
-func (a *account) stillOn(ctx context.Context) bool {
+func (a *account) stillOn(ctx context.Context) bool { return a.taken(ctx, true) }
+
+// taken is stillOn; a session refused again ends only where [final].
+func (a *account) taken(ctx context.Context, final bool) bool {
 	refused := time.Now()
 	a.checkLock.Lock()
 	defer a.checkLock.Unlock()
@@ -465,7 +476,7 @@ func (a *account) stillOn(ctx context.Context) bool {
 	cli.SetCurrentUserID(a.me)
 	if _, err := cli.LoadMessagesPage(ctx); err != nil {
 		log.Warn().Err(err).Msg("ask again after a refusal")
-		if rejected(err) {
+		if final && rejected(err) {
 			ended(a, err)
 		}
 		return false
@@ -748,39 +759,66 @@ func do(r request) (any, error) {
 	return result, nil
 }
 
-// ping says whether X still answers, as [life.tell] does. X is asked who the person is at most every [askEvery], and
-// always where [now] is asked for; a refusal is looked into as any other is (stillOn), so a session X ended is found.
+// ping says whether X still answers, as [life.tell] does. X is asked who the person is where it has answered nothing in
+// the last [askEvery], and always where [now] is asked for.
 func ping(ctx context.Context, now bool) map[string]any {
 	a := current()
 	if a == nil {
 		var none life
 		return none.tell(false, false)
 	}
-	if now || !a.alive.within(askEvery) {
-		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-		defer cancel()
-		began := time.Now()
-		switch _, err := a.cli.GetCurrentUserProfile(ctx); {
-		case err == nil:
-			a.alive.heard(time.Since(began))
-		case rejected(err):
-			log.Warn().Err(err).Msg("ask X")
-			if a.stillOn(ctx) {
-				a.alive.heard(0)
-			} else {
-				a.alive.missed()
-			}
-		default:
-			log.Warn().Err(err).Msg("ask X")
-			a.alive.missed()
-		}
-	}
+	a.ask(ctx, now)
 	mu.Lock()
 	mine, up := acct == a, connected
 	mu.Unlock()
 	m := a.alive.tell(mine, up)
 	m["answered"] = mine && a.alive.within(askEvery+lately)
 	return m
+}
+
+// since is how long ago [t] was by the clock on the wall, which goes on while the computer sleeps.
+func since(t time.Time) time.Duration { return time.Now().Round(0).Sub(t.Round(0)) }
+
+// ask is ping's question to X, where it is time for one. After no answer X is left alone for a while, longer each time.
+// Nobody may be there when it refuses, and X refuses in passing when it has a fault of its own: so the session ends
+// only where X still refuses it [askEvery] after it first did, and what the person asks for is looked into at once
+// (handle).
+func (a *account) ask(ctx context.Context, now bool) {
+	a.pingLock.Lock()
+	defer a.pingLock.Unlock()
+	if a.alive.after(a.askedAt) {
+		a.missed, a.refused = 0, time.Time{} // X has taken the session since, for something else
+	}
+	wait := askEvery
+	if a.missed > 0 && a.refused.IsZero() {
+		wait = min(askAgain<<min(a.missed-1, 8), askEvery)
+	}
+	if !now && (a.alive.within(askEvery) || since(a.askedAt) < wait) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	began := time.Now()
+	a.askedAt = began
+	_, err := a.cli.GetCurrentUserProfile(ctx)
+	if err == nil {
+		a.missed, a.refused = 0, time.Time{}
+		a.alive.heard(time.Since(began))
+		return
+	}
+	log.Warn().Err(err).Msg("ask X")
+	if rejected(err) {
+		if a.refused.IsZero() {
+			a.refused = began
+		}
+		if a.taken(ctx, since(a.refused) >= askEvery) {
+			a.missed, a.refused = 0, time.Time{}
+			a.alive.heard(0)
+			return
+		}
+	}
+	a.missed++
+	a.alive.missed()
 }
 
 // knownOp is whether [op] is one of the ops that need a session: those the account's do answers.

@@ -38,29 +38,77 @@ func TestPing(t *testing.T) {
 	if m := pinged(t, true); m["answered"] != true || f.times(op) != 2 {
 		t.Fatalf("asked %d times: %v", f.times(op), m)
 	}
-	// No answer: said at once, and asked again the next time.
+	// No answer: said at once. X is then left alone for a while.
 	f.Lock()
 	delete(f.answers, op)
 	f.Unlock()
 	if m := pinged(t, true); m["linked"] != true || m["answered"] != false || m["heard"] == nil {
 		t.Fatalf("no answer: %v", m)
 	}
+	if m := pinged(t, false); m["answered"] != false || f.times(op) != 3 {
+		t.Fatalf("asked %d times: %v", f.times(op), m)
+	}
 	f.Lock()
 	f.answers[op] = users(meID)
 	f.Unlock()
-	if m := pinged(t, false); m["answered"] != true {
-		t.Fatalf("answered again: %v", m)
+	ago(a, askAgain)
+	if m := pinged(t, false); m["answered"] != true || f.times(op) != 4 {
+		t.Fatalf("answered again, asked %d times: %v", f.times(op), m)
 	}
-	// Refused, and refused again when looked into: the session has ended.
+	// Refused, also when looked into: X does that in passing too, so the session stays for now, and X is left alone.
 	f.Lock()
 	f.refuse[op], f.refuse["messages"] = -1, -1
 	f.Unlock()
-	if m := pinged(t, true); m["linked"] != false || m["answered"] != false {
+	for _, now := range []bool{true, false, true} {
+		if m := pinged(t, now); m["linked"] != true || m["answered"] != false {
+			t.Fatalf("refused a moment ago: %v", m)
+		}
+	}
+	if f.times(op) != 6 {
+		t.Fatalf("asked %d times", f.times(op))
+	}
+	// Something else X took meanwhile: what it refused before no longer counts.
+	ago(a, askEvery)
+	a.alive.heardAt(time.Now().Add(-askEvery/2), 0)
+	if m := pinged(t, true); m["linked"] != true {
+		t.Fatalf("taken since the first refusal: %v", m)
+	}
+	// Still refused as long after the first as X is asked: the session has ended.
+	ago(a, askEvery)
+	if m := pinged(t, false); m["linked"] != false || m["answered"] != false {
 		t.Fatalf("a session X ended: %v", m)
 	}
 	waitFor(t, buf, "unlinked", func(lines []map[string]any) bool { return said(lines, "unlinked") == 1 })
 	if current() == a {
 		t.Fatal("still signed in")
+	}
+}
+
+// ago has what the pings of [a] did so far be [d] longer ago.
+func ago(a *account, d time.Duration) {
+	a.pingLock.Lock()
+	defer a.pingLock.Unlock()
+	a.askedAt = a.askedAt.Add(-d)
+	if !a.refused.IsZero() {
+		a.refused = a.refused.Add(-d)
+	}
+	a.alive.lock.Lock()
+	defer a.alive.lock.Unlock()
+	a.alive.at = a.alive.at.Add(-d)
+}
+
+// While X can't be reached it is asked less and less, never more often than every ten minutes in the end.
+func TestPingLeavesXAlone(t *testing.T) {
+	quick(t, time.Millisecond, time.Hour)
+	const op = "GetUsersByIdsForXChat"
+	f := &fakeX{answers: map[string]string{}, refuse: map[string]int{}}
+	a, _ := stage(t, f)
+	for range 10 * 60 {
+		pinged(t, false)
+		ago(a, time.Minute)
+	}
+	if n := f.times(op); n < 55 || n > 65 {
+		t.Fatalf("asked %d times in ten hours", n)
 	}
 }
 
@@ -91,4 +139,3 @@ func TestLiveConnectionSays(t *testing.T) {
 		t.Fatal("a refusal was not passed on to be looked into")
 	}
 }
-

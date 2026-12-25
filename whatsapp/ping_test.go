@@ -101,6 +101,39 @@ func TestHeld(t *testing.T) {
 	}
 }
 
+// Another copy of this device took the connection: taken back at once, it would be taken from here again, for ever.
+func TestReplaced(t *testing.T) {
+	c := testClient(t)
+	inUse(t, c)
+	onEvent(c, &events.Connected{})
+	onEvent(c, &events.StreamReplaced{})
+	mu.Lock()
+	why, to := held, heldTo
+	mu.Unlock()
+	if why == "" || time.Until(to) < replacedFor-time.Minute || isUp() {
+		t.Fatalf("held %q until %v", why, to)
+	}
+	if m := ping(context.Background()); m["held"] != why || m["connected"] != false {
+		t.Fatalf("ping: %v", m)
+	}
+}
+
+// One answer that did not come is asked for once more, before the connection is given up.
+func TestAskedTwice(t *testing.T) {
+	c := testClient(t)
+	asked, from := 0, 2
+	old := keepAlive
+	keepAlive = func(context.Context, *whatsmeow.Client) bool { asked++; return asked >= from }
+	t.Cleanup(func() { keepAlive = old })
+	if _, ok := answers(context.Background(), c); !ok || asked != 2 {
+		t.Fatalf("late once: %v, asked %d times", ok, asked)
+	}
+	asked, from = 0, 9
+	if _, ok := answers(context.Background(), c); ok || asked != 2 {
+		t.Fatalf("no answer: %v, asked %d times", ok, asked)
+	}
+}
+
 // keepUp ends with the client, so none is left behind by a sign-out.
 func TestKeepUpEnds(t *testing.T) {
 	old := lookEvery

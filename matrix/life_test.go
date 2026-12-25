@@ -72,8 +72,12 @@ func TestConnectAgain(t *testing.T) {
 	if step(mostWait-time.Second, false) || !step(time.Second, false) {
 		t.Fatal("the longest wait")
 	}
-	// Up again: it begins from the first wait.
-	if step(time.Second, true) || step(time.Second, false) || !step(firstWait, false) {
-		t.Fatal("not begun again after a connection")
+	// Up for a moment only: the wait stays as long as it was.
+	if step(time.Second, true) || step(time.Minute, false) || step(mostWait-time.Second, false) || !step(time.Second, false) {
+		t.Fatal("begun again after a connection that did not stand")
+	}
+	// Up, and it stood: it begins from the first wait.
+	if step(time.Second, true) || step(mostWait, true) || step(time.Second, false) || !step(firstWait, false) {
+		t.Fatal("not begun again after a connection that stood")
 	}
 }

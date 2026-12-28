@@ -21,3 +21,20 @@ func TestDurableText(t *testing.T) {
 		}
 	}
 }
+
+func TestDurableMedia(t *testing.T) {
+	file := []*signalpb.AttachmentPointer{{}}
+	ordinary := &signalpb.DataMessage{Attachments: file, Body: proto.String("caption")}
+	if !durableMedia(ordinary) || durableText(ordinary) {
+		t.Fatal("media and topic eligibility must stay separate")
+	}
+	for _, dm := range []*signalpb.DataMessage{
+		{Attachments: file, ExpireTimer: proto.Uint32(60)},
+		{Attachments: file, IsViewOnce: proto.Bool(true)},
+		{Body: proto.String("no media")},
+	} {
+		if durableMedia(dm) {
+			t.Fatal("missing or temporary attachment marked durable")
+		}
+	}
+}

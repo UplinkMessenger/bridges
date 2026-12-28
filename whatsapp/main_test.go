@@ -204,6 +204,26 @@ func TestMessagesReactionsAndDeletes(t *testing.T) {
 	if messageMap(c, &events.Message{Info: info, Message: text}, true)["durable_text"] != false {
 		t.Fatal("unknown history marked durable")
 	}
+	image := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Caption: proto.String("ordinary")}}
+	photo := &events.Message{Info: info, Message: image}
+	if shown := messageMap(c, photo, false); shown["durable_media"] != true || shown["durable_text"] != false {
+		t.Fatal("ordinary media must not make its caption eligible for topics")
+	}
+	if messageMap(c, photo, true)["durable_media"] != false {
+		t.Fatal("history lacks the original envelope")
+	}
+	for _, event := range []*events.Message{
+		{Info: info, Message: image, IsViewOnce: true},
+		{Info: info, Message: image, IsEphemeral: true},
+		{Info: info, Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{ViewOnce: proto.Bool(true)}}},
+		{Info: info, Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+			ContextInfo: &waE2E.ContextInfo{Expiration: proto.Uint32(30)},
+		}}},
+	} {
+		if messageMap(c, event, false)["durable_media"] != false {
+			t.Fatal("temporary media marked durable")
+		}
+	}
 	q := m["quote"].(map[string]any)
 	if q["id"] != "M0" || q["author"] != "15550100@s.whatsapp.net" || q["text"] != "coming?" {
 		t.Fatalf("quote: %v", q)

@@ -1295,8 +1295,11 @@ func messageMap(c *whatsmeow.Client, evt *events.Message, past bool) map[string]
 	}
 	// Only plain, non-expiring text is eligible for local topic suggestions.
 	// History may contain the unwrapped content without its original envelope.
-	m["durable_text"] = !past && !evt.IsEphemeral && !evt.IsViewOnce && ctxInfo.GetExpiration() == 0 &&
+	permanent := !past && !evt.IsEphemeral && !evt.IsViewOnce && ctxInfo.GetExpiration() == 0
+	m["durable_text"] = permanent &&
 		(msg.GetConversation() != "" || (msg.GetExtendedTextMessage() != nil && !msg.GetExtendedTextMessage().GetViewOnce()))
+	m["durable_media"] = permanent && len(media) > 0 &&
+		!msg.GetImageMessage().GetViewOnce() && !msg.GetVideoMessage().GetViewOnce() && !msg.GetAudioMessage().GetViewOnce()
 	if past {
 		m["history"] = true
 	}

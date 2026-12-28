@@ -9,3 +9,9 @@ import (
 func durableText(dm *signalpb.DataMessage) bool {
 	return dm.GetBody() != "" && dm.GetExpireTimer() == 0 && !dm.GetIsViewOnce() && len(dm.GetAttachments()) == 0 && dm.GetSticker() == nil
 }
+
+// Attached files may appear in a private shared-items view without making
+// their captions eligible for topic suggestions. Unknown older rows stay out.
+func durableMedia(dm *signalpb.DataMessage) bool {
+	return len(dm.GetAttachments()) > 0 && dm.GetExpireTimer() == 0 && !dm.GetIsViewOnce()
+}

@@ -148,13 +148,14 @@ var (
 	out     = json.NewEncoder(os.Stdout)
 	outLock sync.Mutex
 
-	mu        sync.Mutex
-	db        *dbutil.Database
-	container *store.Container
-	cli       *signalmeow.Client
-	connected bool
-	stopLoops context.CancelFunc
-	linking   context.CancelFunc
+	mu           sync.Mutex
+	db           *dbutil.Database
+	container    *store.Container
+	cli          *signalmeow.Client
+	groupStorage *groupSync
+	connected    bool
+	stopLoops    context.CancelFunc
+	linking      context.CancelFunc
 )
 
 // say writes one line, an answer or an event, to standard output.
@@ -301,18 +302,23 @@ func start(dev *store.Device) {
 	cli = c
 	ctx, cancel := context.WithCancel(bg())
 	stopLoops = cancel
-	go connectLoop(ctx, c)
+	groupStorage = newGroupSync(c)
+	go connectLoop(ctx, c, groupStorage)
 }
 
 // connectLoop starts the receive loops, retrying with a growing wait as the bridge does, and turns their status into
 // "connected" / "disconnected" / "unlinked".
-func connectLoop(ctx context.Context, c *signalmeow.Client) {
+func connectLoop(ctx context.Context, c *signalmeow.Client, pending *groupSync) {
 	for retry := 0; ; retry++ {
 		statuses, err := c.StartReceiveLoops(ctx)
 		if err == nil {
 			for s := range statuses {
 				switch s.Event {
 				case signalmeow.SignalConnectionEventConnected:
+					if pending != nil {
+						go pending.initial(ctx)
+						pending = nil
+					}
 					setConnected(c, true)
 				case signalmeow.SignalConnectionEventDisconnected, signalmeow.SignalConnectionEventError:
 					setConnected(c, false)
@@ -388,6 +394,7 @@ func stop() {
 		log.Debug().Err(err).Msg("stop receive loops")
 	}
 	cli = nil
+	groupStorage = nil
 	connected = false
 }
 
@@ -693,7 +700,15 @@ func send(ctx context.Context, c *signalmeow.Client, to string, dm *signalpb.Dat
 	began := time.Now()
 	if group != "" {
 		log.Info().Str("group", string(group)).Msg("send to group")
-		res, err := c.SendGroupMessage(ctx, group, content)
+		var refresh func(context.Context)
+		mu.Lock()
+		if cli == c && connected && groupStorage != nil {
+			refresh = groupStorage.refresh
+		}
+		mu.Unlock()
+		res, err := sendGroupWithSync(ctx, func() (*signalmeow.GroupMessageSendResult, error) {
+			return c.SendGroupMessage(ctx, group, content)
+		}, refresh)
 		sentTo, failed := 0, 0
 		if res != nil {
 			sentTo, failed = len(res.SuccessfullySentTo), len(res.FailedToSendTo)
@@ -1138,9 +1153,13 @@ func announceName(c *signalmeow.Client, aci uuid.UUID) {
 // left out. The ids are read from signalmeow's own table, which it offers no call to list.
 func groups(ctx context.Context, c *signalmeow.Client) ([]map[string]any, error) {
 	mu.Lock()
-	d := db
+	storage := groupStorage
 	mu.Unlock()
-	if d == nil {
+	storage.wait(ctx)
+	mu.Lock()
+	d, active := db, cli == c
+	mu.Unlock()
+	if d == nil || !active {
 		return nil, errNotLinked
 	}
 	rows, err := d.Query(ctx, `SELECT group_identifier FROM signalmeow_groups WHERE account_id=$1`, c.Store.ACI)
@@ -1468,8 +1487,7 @@ func chatEvent(c *signalmeow.Client, evt *events.ChatEvent) {
 	chat := evt.Info.ChatID
 	sender := evt.Info.Sender
 	// A group heard from for the first time this run: its name, members and picture told to the app, off the receive
-	// loop. The app asks for groups once, on linking,
-	// when the store has none yet: a group is known only from its first message, which carries its key.
+	// loop. Incoming messages also supply the group key if storage sync missed it.
 	if group {
 		// A change to the group by someone (its name, picture, people, timer): told again, as it now is.
 		if len(dm.GetGroupV2().GetGroupChange()) > 0 {

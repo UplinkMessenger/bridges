@@ -304,6 +304,46 @@ func read(ctx context.Context, c *conn, b *book, to, upto string) error {
 	return err
 }
 
+// typingTask builds the Lightspeed presence task that tells Messenger the person is typing in [k].
+func typingTask(k int64, t thread) *socket.UpdatePresenceTask {
+	isGroupThread := int64(0)
+	if isGroup(t.Type) {
+		isGroupThread = 1
+	}
+	threadType := t.Type
+	if threadType == table.UNKNOWN_THREAD_TYPE {
+		threadType = table.ONE_TO_ONE
+	}
+	return &socket.UpdatePresenceTask{
+		ThreadKey:     k,
+		IsGroupThread: isGroupThread,
+		IsTyping:      1,
+		Attribution:   0,
+		SyncGroup:     syncGroup(t),
+		ThreadType:    int64(threadType),
+	}
+}
+
+// typing tells Messenger (ordinary or end-to-end encrypted) that the person is typing in [to].
+func typing(ctx context.Context, c *conn, b *book, to string) error {
+	k, err := chatKey(to)
+	if err != nil {
+		return err
+	}
+	t := b.threadCopy(k)
+	if t.Type.IsWhatsApp() {
+		return typingEncrypted(ctx, c, t)
+	}
+	if err := c.cli.WaitUntilCanSendMessages(ctx, 20*time.Second); err != nil {
+		return errors.New("Messenger is not connected; try again in a moment")
+	}
+	if err := c.cli.ExecuteStatelessTask(ctx, typingTask(k, t)); err != nil {
+		log.Err(err).Msg("typing")
+		return fmt.Errorf("Messenger did not take the typing notice: %w", err)
+	}
+	return nil
+}
+
 // react puts the person's reaction on a message, or takes it off: Messenger takes an empty reaction as none.
 // Which side the message is on is told by its id.
 func react(ctx context.Context, c *conn, b *book, to, target, emoji string, remove bool) error {

@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"go.mau.fi/util/dbutil"
 
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -26,6 +31,10 @@ func TestParseRequest(t *testing.T) {
 	r, err = parseRequest([]byte(`{"id":13,"op":"download","mxc":"mxc://s/a","file":{"url":"mxc://s/a"},"path":"/x"}`))
 	if err != nil || r.MXC != "mxc://s/a" || string(r.File) != `{"url":"mxc://s/a"}` || r.Path != "/x" {
 		t.Fatalf("download: %+v %v", r, err)
+	}
+	r, err = parseRequest([]byte(`{"id":16,"op":"typing","to":"!r:s"}`))
+	if err != nil || r.ID != 16 || r.Op != "typing" || r.To != "!r:s" {
+		t.Fatalf("typing: %+v %v", r, err)
 	}
 	if _, err := parseRequest([]byte(`{"id":1}`)); err == nil {
 		t.Fatal("a request without op was taken")
@@ -292,5 +301,108 @@ func TestRoomsKeptAcrossARestart(t *testing.T) {
 	j := roomJSON("!a:s")
 	if j["title"] != "Crew" || j["unread"] != 2 || j["is_direct"] != false {
 		t.Fatalf("room json: %v", j)
+	}
+}
+
+func TestOnTyping(t *testing.T) {
+	mu.Lock()
+	oldSess, oldTyping := sess, typing
+	sess = &session{UserID: "@me:s"}
+	typing = map[id.RoomID]map[id.UserID]bool{}
+	mu.Unlock()
+	var buf bytes.Buffer
+	outLock.Lock()
+	oldOut := out
+	out = json.NewEncoder(&buf)
+	outLock.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		sess, typing = oldSess, oldTyping
+		mu.Unlock()
+		outLock.Lock()
+		out = oldOut
+		outLock.Unlock()
+	})
+
+	lines := func() []map[string]any {
+		outLock.Lock()
+		raw := buf.String()
+		buf.Reset()
+		outLock.Unlock()
+		var got []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+			if line == "" {
+				continue
+			}
+			var m map[string]any
+			if err := json.Unmarshal([]byte(line), &m); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, m)
+		}
+		return got
+	}
+
+	// @jo:s starts typing; own user ID @me:s is ignored.
+	onTyping(context.Background(), parsed(t, `{"type":"m.typing","room_id":"!r:s","content":{"user_ids":["@me:s","@jo:s"]}}`))
+	evts := lines()
+	if len(evts) != 1 || evts[0]["ev"] != "typing" || evts[0]["chat"] != "!r:s" || evts[0]["from"] != "@jo:s" || evts[0]["stop"] != nil {
+		t.Fatalf("start: %v", evts)
+	}
+
+	// @jo:s continues and @sam:s starts: only @sam:s is emitted.
+	onTyping(context.Background(), parsed(t, `{"type":"m.typing","room_id":"!r:s","content":{"user_ids":["@jo:s","@sam:s"]}}`))
+	evts = lines()
+	if len(evts) != 1 || evts[0]["from"] != "@sam:s" || evts[0]["stop"] != nil {
+		t.Fatalf("second user: %v", evts)
+	}
+
+	// @jo:s stops while @sam:s keeps typing: stop emitted for @jo:s only.
+	onTyping(context.Background(), parsed(t, `{"type":"m.typing","room_id":"!r:s","content":{"user_ids":["@sam:s","@me:s"]}}`))
+	evts = lines()
+	if len(evts) != 1 || evts[0]["chat"] != "!r:s" || evts[0]["from"] != "@jo:s" || evts[0]["stop"] != true {
+		t.Fatalf("one stops: %v", evts)
+	}
+
+	// Everyone stops: stop emitted for @sam:s and room tracking cleared.
+	onTyping(context.Background(), parsed(t, `{"type":"m.typing","room_id":"!r:s","content":{"user_ids":[]}}`))
+	evts = lines()
+	if len(evts) != 1 || evts[0]["from"] != "@sam:s" || evts[0]["stop"] != true {
+		t.Fatalf("all stop: %v", evts)
+	}
+	mu.Lock()
+	_, tracked := typing["!r:s"]
+	mu.Unlock()
+	if tracked {
+		t.Fatal("empty typing room was not cleared")
+	}
+}
+
+func TestSendTyping(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	c, err := mautrix.NewClient(srv.URL, "@me:s", "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendTyping(context.Background(), c, request{Op: "typing", To: "!r:s"}); err != nil {
+		t.Fatalf("sendTyping: %v", err)
+	}
+	if gotMethod != http.MethodPut || gotPath != "/_matrix/client/v3/rooms/!r:s/typing/@me:s" || gotBody["typing"] != true || gotBody["timeout"] != float64(6000) {
+		t.Fatalf("request: %s %s %v", gotMethod, gotPath, gotBody)
+	}
+	if err := sendTyping(context.Background(), c, request{Op: "typing"}); err == nil {
+		t.Fatal("typing without a room was accepted")
+	}
+	if _, err := do(request{Op: "typing", To: "!r:s"}); !errors.Is(err, errNotSignedIn) {
+		t.Fatalf("typing while signed out: %v", err)
 	}
 }

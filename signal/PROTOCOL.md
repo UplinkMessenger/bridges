@@ -25,6 +25,7 @@ Every request has `id` (a number the app picks) and `op`. Each is answered by on
 | `read` | `to`, `author` (aci), `ts` (list of message times) | `null`: read receipts sent |
 | `react` | `to`, `author`, `ts`, `emoji`, `remove` | `null` |
 | `delete` | `to`, `ts` | `null`: deleted for everyone (your own message) |
+| `typing` | `to` (an ACI uuid, or a group id) | `null`: typing indicator sent |
 | `download` | `pointer` (an attachment as an event gave it: the JSON object, or that object as a string), `path` | `null` once written to `path` |
 | `who` | `aci`, optional `profile` (true: their Signal profile is fetched even where the store names them, for a profile card; signalmeow keeps it an hour) | `{"aci", "name", "number", "avatar", "about", "aboutEmoji"}`: the person as the store has them, and from their Signal profile (fetched with the profile key a message carried) where nothing names them; `name` empty where Signal has none; `about` and `aboutEmoji` their profile's "About" line and its emoji, empty where they wrote none or the profile was never fetched (`contacts`, `blocked` and the `name` event carry them too) |
 | `block` | `aci`, `on` (true blocks, false unblocks) | `null`: blocked on Signal itself. Kept in this device's store at once (what they send is dropped from then on) and told to the account's other devices as Signal Desktop tells them, a message-request answer for that person (BLOCK, or ACCEPT to unblock), which the phone applies to its own list |
@@ -46,6 +47,7 @@ Every request has `id` (a number the app picks) and `op`. Each is answered by on
 | `reaction` | `chat`, `from`, `target_ts`, `target_author`, `emoji`, `remove` |
 | `edited` | `chat`, `from`, `target_ts` (the message's first time, as its `message` event gave it), `ts` (when it was edited), `text` (its words now), `mentions` (in the words now) |
 | `deleted` | `chat`, `target_ts` (deleted for everyone by its author) |
+| `typing` | `chat` (the other person's ACI, or the group id), `from` (sender ACI), optional `stop` (`true` when typing stopped) |
 | `contacts` | `list`: the same list as the `contacts` op (Signal's contact sync, as it arrives; avatars come with the op) |
 | `name` | `aci`, `name`, `number`, `avatar`: someone who wrote with nothing naming them, once their profile is fetched (once a run each) |
 | `unlinked` | Signal removed this device |

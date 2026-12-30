@@ -19,10 +19,11 @@
 //	{"id":14,"op":"group_update","to":"…","change":{…}}      → the group in full once changed: any of title, description, avatar (a picture's path, "" none), timer (seconds, 0 off), add, remove, admin, unadmin (ACIs), announcements_only, edit_info and add_members ("members" or "admins"), leave
 //	{"id":15,"op":"block","aci":"…","on":true}               → null; blocks the person (false unblocks), here and on their other devices
 //	{"id":16,"op":"blocked"}                                 → [{"aci","name","number","avatar"}…]: everyone blocked that this device knows of
+//	{"id":17,"op":"typing","to":"…"}                         → null
 //
 // Answers: {"id":1,"ok":true,"result":…} or {"id":1,"ok":false,"error":"…"}. Events, unasked, each with "ev": ready,
 // qr, linked, link_failed, connected, disconnected, message and edited (each with "mentions":[{"start","length","aci"}]),
-// receipt, reaction, deleted, contacts, unlinked, and
+// receipt, reaction, deleted, typing, contacts, unlinked, and
 // name ({"aci","name","number","avatar"}: someone who wrote with nothing naming them, once their profile is fetched).
 package main
 
@@ -32,6 +33,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -625,6 +627,12 @@ func do(r request) (any, error) {
 			Timestamp: proto.Uint64(now()),
 			Delete:    &signalpb.DataMessage_Delete{TargetSentTimestamp: proto.Uint64(r.TS[0])},
 		})
+	case "typing":
+		c, err := client()
+		if err != nil {
+			return nil, err
+		}
+		return nil, sendTyping(ctx, c, r.To)
 	case "download":
 		ptr, err := parsePointer(r.Pointer)
 		if err != nil {
@@ -680,6 +688,41 @@ func parseChat(to string) (libsignalgo.ServiceID, types.GroupIdentifier, error) 
 	return sid, "", nil
 }
 
+// typingContent builds a STARTED TypingMessage for a DM or a group (carrying GroupId for a group).
+func typingContent(group types.GroupIdentifier, ts uint64) (*signalpb.Content, error) {
+	tm := &signalpb.TypingMessage{
+		Timestamp: proto.Uint64(ts),
+		Action:    signalpb.TypingMessage_STARTED.Enum(),
+	}
+	if group != "" {
+		gidBytes, err := group.Bytes()
+		if err != nil {
+			return nil, fmt.Errorf("not a Signal chat: %q", group)
+		}
+		tm.GroupId = gidBytes[:]
+	}
+	return &signalpb.Content{Content: &signalpb.Content_TypingMessage{TypingMessage: tm}}, nil
+}
+
+// sendTyping sends a STARTED typing notification to a person or a group.
+func sendTyping(ctx context.Context, c *signalmeow.Client, to string) error {
+	user, group, err := parseChat(to)
+	if err != nil {
+		return err
+	}
+	content, err := typingContent(group, now())
+	if err != nil {
+		return err
+	}
+	if group == "" && c.Store != nil && user.UUID == c.Store.ACI {
+		return nil
+	}
+	if !isConnected(c) {
+		return errors.New("not connected to Signal")
+	}
+	return sendToTarget(ctx, c, user, group, content)
+}
+
 // send sends [dm] (words, a reaction, a delete) to a person or a group. A group send that reached at least one member
 // counts as sent; one cut short by the request's time limit says so.
 func send(ctx context.Context, c *signalmeow.Client, to string, dm *signalpb.DataMessage) error {
@@ -690,13 +733,17 @@ func send(ctx context.Context, c *signalmeow.Client, to string, dm *signalpb.Dat
 	if !isConnected(c) {
 		log.Warn().Msg("send: not connected to Signal; trying anyway")
 	}
+	return sendToTarget(ctx, c, user, group, signalmeow.WrapDataMessage(dm))
+}
+
+// sendToTarget delivers [content] to [user] or [group].
+func sendToTarget(ctx context.Context, c *signalmeow.Client, user libsignalgo.ServiceID, group types.GroupIdentifier, content *signalpb.Content) error {
 	// Each send's own steps, from signalmeow's debug lines under this send's context (fetching keys, sealed sender
 	// refused and sent again, the server's answer, sender keys for a group), marked trace=true so the app's Developer
 	// log keeps them: which step a slow send waits on. None of them carries the message's words.
 	authed, unauthed := socketsUp(c)
 	ctx = log.Level(zerolog.DebugLevel).With().Bool("trace", true).Logger().WithContext(ctx)
 	zerolog.Ctx(ctx).Info().Bool("authed_ws", authed).Bool("unauthed_ws", unauthed).Msg("send begins")
-	content := signalmeow.WrapDataMessage(dm)
 	began := time.Now()
 	if group != "" {
 		log.Info().Str("group", string(group)).Msg("send to group")
@@ -726,7 +773,7 @@ func send(ctx context.Context, c *signalmeow.Client, to string, dm *signalpb.Dat
 		return nil
 	}
 	log.Info().Stringer("to", user).Msg("send")
-	err = resultErr(c.SendMessage(ctx, user, content))
+	err := resultErr(c.SendMessage(ctx, user, content))
 	log.Info().Err(err).Dur("took", time.Since(began)).Msg("sent")
 	if err != nil && ctx.Err() != nil {
 		return fmt.Errorf("Signal didn't take the message in time (%w)", err)
@@ -1468,8 +1515,14 @@ func nonNil(ts []uint64) []uint64 {
 	return ts
 }
 
-// chatEvent turns something said in a chat into the app's event: "edited", "reaction", "deleted" or "message".
+// chatEvent turns something said in a chat into the app's event: "typing", "edited", "reaction", "deleted" or "message".
 func chatEvent(c *signalmeow.Client, evt *events.ChatEvent) {
+	if tm, ok := evt.Event.(*signalpb.TypingMessage); ok {
+		if m := typingEvent(c.Store.ACI, evt.Info, tm); m != nil {
+			event("typing", m)
+		}
+		return
+	}
 	// An edit: which message, by its first time, and its words now; the app keeps what it said before.
 	if em, ok := evt.Event.(*signalpb.EditMessage); ok {
 		event("edited", map[string]any{
@@ -1509,6 +1562,29 @@ func chatEvent(c *signalmeow.Client, evt *events.ChatEvent) {
 	case dm.Body != nil || len(dm.Attachments) > 0 || dm.Sticker != nil:
 		event("message", message(c, chat, group, sender, dm))
 	}
+}
+
+// typingEvent turns a Signal typing notification into the app's "typing" event fields, or nil when it should be
+// ignored (own account, missing sender, or unknown action).
+func typingEvent(own uuid.UUID, info events.MessageInfo, tm *signalpb.TypingMessage) map[string]any {
+	if tm == nil || info.Sender == uuid.Nil || info.Sender == own {
+		return nil
+	}
+	from := info.Sender.String()
+	chat := info.ChatID
+	if len(tm.GetGroupId()) > 0 {
+		chat = base64.StdEncoding.EncodeToString(tm.GetGroupId())
+	}
+	if chat == "" {
+		chat = from
+	}
+	switch tm.GetAction() {
+	case signalpb.TypingMessage_STARTED:
+		return map[string]any{"chat": chat, "from": from}
+	case signalpb.TypingMessage_STOPPED:
+		return map[string]any{"chat": chat, "from": from, "stop": true}
+	}
+	return nil
 }
 
 // message is a message as the app is told it: who wrote it and where, its words, its attachments (a sticker among

@@ -1,14 +1,18 @@
 package main
 
 import (
-	"go.mau.fi/mautrix-signal/pkg/signalmeow"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"testing"
 
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
+	"go.mau.fi/mautrix-signal/pkg/signalmeow"
+	"go.mau.fi/mautrix-signal/pkg/signalmeow/events"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
+	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
 )
 
 // Tests of the helper's parts that need no Signal account: reading requests, shaping answers, attachment pointers
@@ -172,5 +176,116 @@ func TestWhoProfileFlag(t *testing.T) {
 	}
 	if r, _ := parseRequest([]byte(`{"id":12,"op":"who","aci":"x"}`)); r.Profile {
 		t.Fatal("profile on without asking")
+	}
+}
+
+func TestTypingRequestAndContent(t *testing.T) {
+	r, err := parseRequest([]byte(`{"id":17,"op":"typing","to":"8a1c2b3d-0000-4000-8000-000000000001"}`))
+	if err != nil || r.ID != 17 || r.Op != "typing" || r.To != "8a1c2b3d-0000-4000-8000-000000000001" {
+		t.Fatalf("typing parse: %+v %v", r, err)
+	}
+	// Unlinked client returns an error.
+	if _, err := do(r); !errors.Is(err, errNotLinked) {
+		t.Fatalf("unlinked typing: %v, want %v", err, errNotLinked)
+	}
+	// DM typing payload.
+	dm, err := typingContent("", 1731700000000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm := dm.GetTypingMessage()
+	if tm == nil || tm.GetAction() != signalpb.TypingMessage_STARTED || tm.GetTimestamp() != 1731700000000 || len(tm.GetGroupId()) != 0 {
+		t.Fatalf("dm typing content: %+v", tm)
+	}
+	// Group typing payload carries the decoded 32-byte GroupId.
+	rawGID := make([]byte, 32)
+	for i := range rawGID {
+		rawGID[i] = byte(i + 1)
+	}
+	gid := types.GroupIdentifier(base64.StdEncoding.EncodeToString(rawGID))
+	gm, err := typingContent(gid, 1731700000123)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gtm := gm.GetTypingMessage()
+	if gtm == nil || gtm.GetAction() != signalpb.TypingMessage_STARTED || gtm.GetTimestamp() != 1731700000123 || string(gtm.GetGroupId()) != string(rawGID) {
+		t.Fatalf("group typing content: %+v", gtm)
+	}
+	// Malformed 44-char non-base64 group id is rejected.
+	if _, err := typingContent(types.GroupIdentifier("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"), 1); err == nil {
+		t.Fatal("invalid group id accepted")
+	}
+}
+
+func TestTypingEvent(t *testing.T) {
+	own := uuid.MustParse("5c6c3c8e-3b0f-4b5a-9a0e-1f2a3b4c5d6e")
+	other := uuid.MustParse("8a1c2b3d-0000-4000-8000-000000000001")
+	rawGID := make([]byte, 32)
+	rawGID[0] = 0x42
+	gid := base64.StdEncoding.EncodeToString(rawGID)
+
+	// DM started.
+	m := typingEvent(own, events.MessageInfo{Sender: other, ChatID: other.String()}, &signalpb.TypingMessage{
+		Action: signalpb.TypingMessage_STARTED.Enum(),
+	})
+	if m == nil || m["chat"] != other.String() || m["from"] != other.String() {
+		t.Fatalf("dm started: %v", m)
+	}
+	if _, hasStop := m["stop"]; hasStop {
+		t.Fatalf("dm started should not set stop: %v", m)
+	}
+
+	// DM stopped (with empty ChatID falling back to sender).
+	m = typingEvent(own, events.MessageInfo{Sender: other}, &signalpb.TypingMessage{
+		Action: signalpb.TypingMessage_STOPPED.Enum(),
+	})
+	if m == nil || m["chat"] != other.String() || m["from"] != other.String() || m["stop"] != true {
+		t.Fatalf("dm stopped: %v", m)
+	}
+
+	// Group started.
+	m = typingEvent(own, events.MessageInfo{Sender: other, ChatID: gid}, &signalpb.TypingMessage{
+		Action:  signalpb.TypingMessage_STARTED.Enum(),
+		GroupId: rawGID,
+	})
+	if m == nil || m["chat"] != gid || m["from"] != other.String() {
+		t.Fatalf("group started: %v", m)
+	}
+	if _, hasStop := m["stop"]; hasStop {
+		t.Fatalf("group started should not set stop: %v", m)
+	}
+
+	// Group stopped.
+	m = typingEvent(own, events.MessageInfo{Sender: other, ChatID: gid}, &signalpb.TypingMessage{
+		Action:  signalpb.TypingMessage_STOPPED.Enum(),
+		GroupId: rawGID,
+	})
+	if m == nil || m["chat"] != gid || m["from"] != other.String() || m["stop"] != true {
+		t.Fatalf("group stopped: %v", m)
+	}
+
+	// Own ACI is ignored (both DM and group).
+	if got := typingEvent(own, events.MessageInfo{Sender: own, ChatID: own.String()}, &signalpb.TypingMessage{
+		Action: signalpb.TypingMessage_STARTED.Enum(),
+	}); got != nil {
+		t.Fatalf("own dm typing emitted: %v", got)
+	}
+	if got := typingEvent(own, events.MessageInfo{Sender: own, ChatID: gid}, &signalpb.TypingMessage{
+		Action:  signalpb.TypingMessage_STARTED.Enum(),
+		GroupId: rawGID,
+	}); got != nil {
+		t.Fatalf("own group typing emitted: %v", got)
+	}
+
+	// Nil message, nil sender, or unknown action is ignored.
+	if got := typingEvent(own, events.MessageInfo{Sender: other}, nil); got != nil {
+		t.Fatalf("nil typing message emitted: %v", got)
+	}
+	if got := typingEvent(own, events.MessageInfo{}, &signalpb.TypingMessage{Action: signalpb.TypingMessage_STARTED.Enum()}); got != nil {
+		t.Fatalf("empty sender typing emitted: %v", got)
+	}
+	unknown := signalpb.TypingMessage_Action(99)
+	if got := typingEvent(own, events.MessageInfo{Sender: other}, &signalpb.TypingMessage{Action: &unknown}); got != nil {
+		t.Fatalf("unknown action typing emitted: %v", got)
 	}
 }

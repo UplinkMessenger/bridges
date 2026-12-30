@@ -81,6 +81,10 @@ func TestParseRequest(t *testing.T) {
 	if err != nil || r.Chat != "1" || r.Before != "mid.$abc" {
 		t.Fatalf("history: %+v %v", r, err)
 	}
+	r, err = parseRequest([]byte(`{"id":13,"op":"typing","to":"100000000000002"}`))
+	if err != nil || r.ID != 13 || r.Op != "typing" || r.To != "100000000000002" {
+		t.Fatalf("typing: %+v %v", r, err)
+	}
 	if _, err := parseRequest([]byte(`{"id":1}`)); err == nil {
 		t.Fatal("a request without op was taken")
 	}
@@ -1236,4 +1240,86 @@ func TestAskingIsHeldBack(t *testing.T) {
 	a.mu.Unlock()
 	c.take(row(100, 6000, 1), false)
 	until(t, "the late one", func() bool { return len(said.events(t, "message")) == 13 && idle(c) })
+}
+
+func TestTyping(t *testing.T) {
+	b := newBook(me)
+	b.apply(firstTable())
+	// Map a hybrid FB thread key to its canonical E2EE key.
+	b.hybrid[9999] = grace
+
+	// Ordinary Lightspeed typing indicators: start, stop, hybrid key mapping, and own user ignored.
+	res := b.apply(&table.LSTable{
+		LSUpdateTypingIndicator: []*table.LSUpdateTypingIndicator{
+			{ThreadKey: group, SenderId: ada, IsTyping: true},
+			{ThreadKey: group, SenderId: ada, IsTyping: false},
+			{ThreadKey: 9999, SenderId: grace, IsTyping: true},
+			{ThreadKey: group, SenderId: me, IsTyping: true},
+			{ThreadKey: 0, SenderId: ada, IsTyping: true},
+		},
+	})
+	evts := find(res.Events, "typing")
+	if len(evts) != 3 {
+		t.Fatalf("lightspeed typing: %v", evts)
+	}
+	if got := asJSON(t, evts[0]); got != `{"chat":"7000000000000001","from":"100000000000002"}` {
+		t.Fatalf("start: %s", got)
+	}
+	if got := asJSON(t, evts[1]); got != `{"chat":"7000000000000001","from":"100000000000002","stop":true}` {
+		t.Fatalf("stop: %s", got)
+	}
+	if got := asJSON(t, evts[2]); got != `{"chat":"100000000000003","from":"100000000000003"}` {
+		t.Fatalf("hybrid: %s", got)
+	}
+
+	// End-to-end encrypted ChatPresence: composing, paused, and own user ignored.
+	composing := b.sealedTyping(&events.ChatPresence{
+		MessageSource: waTypes.MessageSource{
+			Chat:   waTypes.JID{User: idString(ada), Server: waTypes.MessengerServer},
+			Sender: waTypes.JID{User: idString(ada), Server: waTypes.MessengerServer},
+		},
+		State: waTypes.ChatPresenceComposing,
+	})
+	if len(composing) != 1 || asJSON(t, composing[0].Fields) != `{"chat":"100000000000002","from":"100000000000002"}` {
+		t.Fatalf("sealed composing: %v", composing)
+	}
+	paused := b.sealedTyping(&events.ChatPresence{
+		MessageSource: waTypes.MessageSource{
+			Chat:   waTypes.JID{User: idString(group), Server: waTypes.GroupServer},
+			Sender: waTypes.JID{User: idString(grace), Server: waTypes.MessengerServer},
+		},
+		State: waTypes.ChatPresencePaused,
+	})
+	if len(paused) != 1 || asJSON(t, paused[0].Fields) != `{"chat":"7000000000000001","from":"100000000000003","stop":true}` {
+		t.Fatalf("sealed paused: %v", paused)
+	}
+	if own := b.sealedTyping(&events.ChatPresence{
+		MessageSource: waTypes.MessageSource{
+			Chat:     waTypes.JID{User: idString(ada), Server: waTypes.MessengerServer},
+			Sender:   waTypes.JID{User: idString(me), Server: waTypes.MessengerServer},
+			IsFromMe: true,
+		},
+		State: waTypes.ChatPresenceComposing,
+	}); len(own) != 0 {
+		t.Fatalf("sealed own typing emitted: %v", own)
+	}
+
+	// Outgoing Lightspeed typing task construction for 1:1, group, and unknown thread types.
+	dmTask := typingTask(ada, thread{Key: ada, Type: table.ONE_TO_ONE, SyncGroup: 1})
+	if dmTask.ThreadKey != ada || dmTask.IsGroupThread != 0 || dmTask.IsTyping != 1 || dmTask.ThreadType != int64(table.ONE_TO_ONE) || dmTask.SyncGroup != 1 {
+		t.Fatalf("dm task: %+v", dmTask)
+	}
+	grpTask := typingTask(group, thread{Key: group, Type: table.GROUP_THREAD})
+	if grpTask.ThreadKey != group || grpTask.IsGroupThread != 1 || grpTask.IsTyping != 1 || grpTask.ThreadType != int64(table.GROUP_THREAD) || grpTask.SyncGroup != 1 {
+		t.Fatalf("group task: %+v", grpTask)
+	}
+	unkTask := typingTask(ada, thread{Key: ada})
+	if unkTask.IsGroupThread != 0 || unkTask.ThreadType != int64(table.ONE_TO_ONE) {
+		t.Fatalf("unknown task: %+v", unkTask)
+	}
+
+	// Signed out `typing` returns errNotLinked.
+	if _, err := do(request{Op: "typing", To: idString(ada)}); !errors.Is(err, errNotLinked) {
+		t.Fatalf("typing while signed out: %v", err)
+	}
 }

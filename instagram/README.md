@@ -47,7 +47,7 @@ Test: `go test ./...` (the pure parts; nothing in the tests reaches Instagram).
   falls back to Instagram's phone-app upload there, which this helper does not do.
 - The inbox beyond its first page (about twenty threads). An older thread appears when a message arrives in it.
 - Message requests, the hidden folder and starting a new conversation with media.
-- Editing a sent message; typing notices; marking a thread unread; muting, pinning, deleting or leaving a thread;
+- Editing a sent message; marking a thread unread; muting, pinning, deleting or leaving a thread;
   naming a group, its picture and its people.
 - Seen-once pictures and videos: said in words, never fetched (seeing one is an act Instagram counts).
 - Mentions are plain words; a reply's quoted words are there only where Instagram sends them with the message.

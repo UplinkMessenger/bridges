@@ -252,6 +252,15 @@ func (c *conn) onSealed(e2 *whatsmeow.Client, dev *store.Device, raw any) {
 				event(e.Name, e.Fields)
 			}
 		}
+	case *events.ChatPresence:
+		mu.Lock()
+		b := bk
+		mu.Unlock()
+		if b != nil {
+			for _, e := range b.sealedTyping(evt) {
+				event(e.Name, e.Fields)
+			}
+		}
 	case *events.Connected:
 		log.Info().Msg("the encrypted side is connected")
 	case *events.Disconnected:
@@ -571,6 +580,24 @@ func (b *book) sealedReceipt(evt *events.Receipt) []ev {
 	}}}
 }
 
+// sealedTyping is a typing notice from the encrypted side: composing starts typing, paused stops it.
+func (b *book) sealedTyping(evt *events.ChatPresence) []ev {
+	if evt == nil || evt.Chat.User == "" || evt.Sender.User == "" {
+		return nil
+	}
+	b.mu.Lock()
+	me := b.me
+	b.mu.Unlock()
+	if evt.IsFromMe || evt.Sender.User == idString(me) {
+		return nil
+	}
+	fields := map[string]any{"chat": evt.Chat.User, "from": evt.Sender.User}
+	if evt.State == waTypes.ChatPresencePaused {
+		fields["stop"] = true
+	}
+	return []ev{{"typing", fields}}
+}
+
 // --- requests in encrypted chats ------------------------------------------------------------------------------------
 
 // chatJID is an encrypted thread's address on the WhatsApp side: a group's, or the other person's.
@@ -748,6 +775,18 @@ func readEncrypted(ctx context.Context, c *conn, b *book, t thread, upto string)
 	}
 	if err = e2.MarkRead(ctx, []waTypes.MessageID{stanza}, now, chatJID(t), author); err != nil {
 		return fmt.Errorf("Messenger did not take the read mark: %w", err)
+	}
+	return nil
+}
+
+// typingEncrypted tells the encrypted side that the signed-in person is typing in [t].
+func typingEncrypted(ctx context.Context, c *conn, t thread) error {
+	e2, err := c.sealedReady(ctx)
+	if err != nil {
+		return err
+	}
+	if err = e2.SendChatPresence(ctx, chatJID(t), waTypes.ChatPresenceComposing, waTypes.ChatPresenceMediaText); err != nil {
+		return fmt.Errorf("Messenger did not take the typing notice: %w", err)
 	}
 	return nil
 }

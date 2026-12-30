@@ -89,6 +89,10 @@ func TestParseRequest(t *testing.T) {
 	if err != nil || parsePersonID(r.Who) != alice {
 		t.Fatalf("who: %+v %v", r, err)
 	}
+	r, err = parseRequest([]byte(`{"id":13,"op":"typing","to":"9001"}`))
+	if err != nil || r.ID != 13 || r.Op != "typing" || r.To != "9001" {
+		t.Fatalf("typing: %+v %v", r, err)
+	}
 	if _, err := parseRequest([]byte(`{"id":1}`)); err == nil {
 		t.Fatal("a request without op was taken")
 	}
@@ -112,7 +116,7 @@ func TestUnknownOpAndNotLinked(t *testing.T) {
 	if _, err := do(request{Op: "dance"}); err == nil || !strings.Contains(err.Error(), "dance") {
 		t.Fatalf("unknown op: %v", err)
 	}
-	for _, op := range []string{"chats", "history", "send", "send_media", "read", "react", "delete", "who"} {
+	for _, op := range []string{"chats", "history", "send", "send_media", "read", "typing", "react", "delete", "who"} {
 		if _, err := do(request{Op: op, To: "T1", Chat: "T1", Text: "x", Target: "m", Emoji: "x", Who: "1"}); !errors.Is(err, errNotLinked) {
 			t.Fatalf("%s while signed out: %v", op, err)
 		}
@@ -551,5 +555,70 @@ func TestAvatarPath(t *testing.T) {
 	_ = os.WriteFile(a, []byte("jpeg"), 0o600)
 	if avatarCached("https://scontent.cdninstagram.com/v/t51/alice.jpg?sig=3") != a {
 		t.Fatal("a kept picture was not found")
+	}
+}
+
+func TestTypingEvent(t *testing.T) {
+	resetMemo(me)
+	memo.Lock()
+	memo.myIGID = "1"
+	memo.Unlock()
+	t.Cleanup(func() { resetMemo(0) })
+
+	// Populate thread + people mappings as absorbThread does (long thread id -> chat id, IG profile id -> FBID).
+	g := group()
+	memo.Lock()
+	memo.threads[g.ID] = &thread{id: g.ID, long: g.ThreadID, key: g.ThreadKey, group: true}
+	memo.byLong[g.ThreadID] = g.ID
+	memo.Unlock()
+	notePerson(g.Viewer)
+	for _, u := range g.Users {
+		notePerson(u)
+	}
+
+	// Alice starts typing: resolves long thread ID -> "9001" and IG profile ID "2" -> alice's FBID.
+	fields, ok := typingEvent(&slidetypes.TypingNotification{
+		ThreadID: g.ThreadID, SenderID: 2, ActivityStatus: 1,
+	})
+	if !ok {
+		t.Fatal("typing start was ignored")
+	}
+	if b, _ := json.Marshal(fields); string(b) != `{"chat":"9001","from":"17840000000000002"}` {
+		t.Fatalf("typing start: %s", b)
+	}
+
+	// Alice stops typing: emits stop: true.
+	fields, ok = typingEvent(&slidetypes.TypingNotification{
+		ThreadID: g.ThreadID, SenderID: 2, ActivityStatus: 0,
+	})
+	if !ok {
+		t.Fatal("typing stop was ignored")
+	}
+	if b, _ := json.Marshal(fields); string(b) != `{"chat":"9001","from":"17840000000000002","stop":true}` {
+		t.Fatalf("typing stop: %s", b)
+	}
+
+	// Own user ID (by profile ID or FBID) is never emitted.
+	if _, ok := typingEvent(&slidetypes.TypingNotification{ThreadID: g.ThreadID, SenderID: 1, ActivityStatus: 1}); ok {
+		t.Fatal("own typing by IG profile ID was emitted")
+	}
+	if _, ok := typingEvent(&slidetypes.TypingNotification{ThreadID: g.ThreadID, SenderID: me, ActivityStatus: 1}); ok {
+		t.Fatal("own typing by FBID was emitted")
+	}
+
+	// Unknown thread or unknown sender is ignored.
+	if _, ok := typingEvent(&slidetypes.TypingNotification{ThreadID: "unknown-long", SenderID: 2, ActivityStatus: 1}); ok {
+		t.Fatal("unknown thread was emitted")
+	}
+	if _, ok := typingEvent(&slidetypes.TypingNotification{ThreadID: g.ThreadID, SenderID: 99999, ActivityStatus: 1}); ok {
+		t.Fatal("unknown sender was emitted")
+	}
+
+	// Outgoing typing on a brand-new DM with no Instagram thread yet is a clean no-op.
+	memo.Lock()
+	memo.threads["new-dm"] = &thread{id: "new-dm", first: true}
+	memo.Unlock()
+	if err := sendTyping(t.Context(), "new-dm"); err != nil {
+		t.Fatalf("typing on first DM: %v", err)
 	}
 }

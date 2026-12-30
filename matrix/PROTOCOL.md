@@ -31,6 +31,7 @@ Every request has `id` (a number the app picks) and `op`. Each is answered by on
 | `send` | `room`, `text`, optional `reply_to` (an event id), optional `thread` (the event a thread hangs from: the message goes in that thread, and `reply_to` then names the thread's newest message, for a client that shows no threads; the thread's first where it is left out) | `{"id": "$event"}` |
 | `send_media` | `room`, `path`, `mime`, `name`, optional `text` (the caption) | `{"id": "$event", "media": media}`; encrypted before upload in an encrypted room |
 | `read` | `room`, `event` (the last event read) | `null`: the read receipt and read marker sent, and the room's unread count cleared |
+| `typing` | `to` (room id) | `null`: tells the room the person is typing |
 | `react` | `room`, `event`, `emoji` | `{"id": "$reaction"}`. Taking a reaction off is `redact` on that id |
 | `redact` | `room`, `event` | `null`: deleted for everyone (your own message, or your reaction) |
 | `download` | `mxc`, optional `file` (a media's `file` object as a message gave it, or that object as a string: its key), `path`, optional `thumb` (a small copy, for an unencrypted picture) | `null` once written to `path`, decrypted where it had a key |
@@ -64,6 +65,7 @@ A **reaction**: `{"room", "id": "$reaction", "target": "$event", "from", "emoji"
 | `synced` | `initial` (bool): the first sync of this run is through; the app asks for `rooms` |
 | `message` | a message, as above (from any of the person's devices: `mine` says which are theirs) |
 | `receipt` | `room`, `id` (the event read up to), `from` (who read it; never the person) |
+| `typing` | `chat` (room id), `from` (who is typing; never the person), optional `stop` (`true` when they stopped typing) |
 | `reaction` | a reaction, as above |
 | `redacted` | `room`, `target` (the event taken away: a message or a reaction), `from` |
 | `room` | a room, as above: a room changed (name, picture, people, unread count, last message) or appeared, invites too |

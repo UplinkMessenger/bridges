@@ -73,6 +73,8 @@ var (
 	rooms    = map[id.RoomID]*roomInfo{}
 	// direct is m.direct turned round: each direct room and the person it is with.
 	direct = map[id.RoomID]id.UserID{}
+	// typing is who was last reported typing in each room (excluding the signed-in user).
+	typing = map[id.RoomID]map[id.UserID]bool{}
 	// pendingBase is the homeserver an SSO sign-in was begun on, for login_token.
 	pendingBase string
 	firstSync   bool
@@ -236,6 +238,7 @@ func start(c *mautrix.Client, s *session) error {
 	syncer.OnEventType(event.EventReaction, onReaction)
 	syncer.OnEventType(event.EventRedaction, onRedaction)
 	syncer.OnEventType(event.EphemeralEventReceipt, onReceipt)
+	syncer.OnEventType(event.EphemeralEventTyping, onTyping)
 	syncer.OnEventType(event.AccountDataDirectChats, onDirect)
 	loadRooms()
 
@@ -288,6 +291,7 @@ func stop() {
 		_ = helper.Close()
 	}
 	cli, helper, db, sess = nil, nil, nil, nil
+	typing = map[id.RoomID]map[id.UserID]bool{}
 }
 
 // shutdown keeps the rooms and stops, leaving the session and store for the next run.
@@ -681,6 +685,7 @@ func onSync(ctx context.Context, res *mautrix.RespSync, since string) bool {
 		changed[rid] = true
 	}
 	for rid := range res.Rooms.Leave {
+		delete(typing, rid)
 		if _, ok := rooms[rid]; ok {
 			delete(rooms, rid)
 			delete(changed, rid)
@@ -793,6 +798,60 @@ func onReceipt(ctx context.Context, evt *event.Event) {
 				emit("receipt", map[string]any{"room": string(evt.RoomID), "id": string(eventID), "from": string(user)})
 			}
 		}
+	}
+}
+
+// diffTyping compares [users] against who was last reported typing in [room], updates the kept set (ignoring [me]),
+// and returns who newly started and who stopped typing, sorted for deterministic output.
+func diffTyping(room id.RoomID, users []id.UserID, me id.UserID) (started, stopped []id.UserID) {
+	now := make(map[id.UserID]bool, len(users))
+	for _, u := range users {
+		if u != "" && u != me {
+			now[u] = true
+		}
+	}
+	mu.Lock()
+	prev := typing[room]
+	for u := range now {
+		if !prev[u] {
+			started = append(started, u)
+		}
+	}
+	for u := range prev {
+		if !now[u] {
+			stopped = append(stopped, u)
+		}
+	}
+	if len(now) == 0 {
+		delete(typing, room)
+	} else {
+		typing[room] = now
+	}
+	mu.Unlock()
+	sort.Slice(started, func(i, j int) bool { return started[i] < started[j] })
+	sort.Slice(stopped, func(i, j int) bool { return stopped[i] < stopped[j] })
+	return started, stopped
+}
+
+// onTyping tells the app who started or stopped typing in a room (never the signed-in user).
+func onTyping(ctx context.Context, evt *event.Event) {
+	if evt == nil || evt.RoomID == "" {
+		return
+	}
+	if evt.Content.Parsed == nil {
+		_ = evt.Content.ParseRaw(event.EphemeralEventTyping)
+	}
+	c := evt.Content.AsTyping()
+	if c == nil {
+		return
+	}
+	started, stopped := diffTyping(evt.RoomID, c.UserIDs, ownID())
+	chat := string(evt.RoomID)
+	for _, u := range started {
+		emit("typing", map[string]any{"chat": chat, "from": string(u)})
+	}
+	for _, u := range stopped {
+		emit("typing", map[string]any{"chat": chat, "from": string(u), "stop": true})
 	}
 }
 
@@ -1111,6 +1170,12 @@ func do(r request) (any, error) {
 		}
 		mu.Unlock()
 		return nil, nil
+	case "typing":
+		c, _, err := client()
+		if err != nil {
+			return nil, err
+		}
+		return nil, sendTyping(ctx, c, r)
 	case "react":
 		c, _, err := client()
 		if err != nil {
@@ -1161,12 +1226,26 @@ func do(r request) (any, error) {
 		if err == nil {
 			mu.Lock()
 			delete(rooms, id.RoomID(r.Room))
+			delete(typing, id.RoomID(r.Room))
 			mu.Unlock()
 			saveRooms()
 		}
 		return nil, err
 	}
 	return nil, fmt.Errorf("unknown op %q", r.Op)
+}
+
+// sendTyping tells the room named in [r.To] (or [r.Room]) that the signed-in person is typing.
+func sendTyping(ctx context.Context, c *mautrix.Client, r request) error {
+	room := r.To
+	if room == "" {
+		room = r.Room
+	}
+	if room == "" {
+		return errors.New("no room was named")
+	}
+	_, err := c.UserTyping(ctx, id.RoomID(room), true, 6*time.Second)
+	return err
 }
 
 // markDirect adds [room] to the account's m.direct under [with], unless it is there already.

@@ -119,8 +119,11 @@ type reacted struct {
 var memo struct {
 	sync.Mutex
 	me      int64
+	myIGID  string
 	threads map[string]*thread
+	byLong  map[string]string // long thread id (t.ThreadID) -> chat id (t.ID)
 	people  map[int64]*slidetypes.User
+	byIGID  map[string]int64 // profile id (u.ID) -> InteropMessagingUserFBID
 	reacts  map[string]reacted
 }
 
@@ -129,8 +132,11 @@ func resetMemo(me int64) {
 	memo.Lock()
 	defer memo.Unlock()
 	memo.me = me
+	memo.myIGID = ""
 	memo.threads = map[string]*thread{}
+	memo.byLong = map[string]string{}
 	memo.people = map[int64]*slidetypes.User{}
+	memo.byIGID = map[string]int64{}
 	memo.reacts = map[string]reacted{}
 }
 
@@ -155,6 +161,12 @@ func notePerson(u *slidetypes.User) bool {
 	}
 	memo.Lock()
 	defer memo.Unlock()
+	if u.ID != "" {
+		if memo.byIGID == nil {
+			memo.byIGID = map[string]int64{}
+		}
+		memo.byIGID[u.ID] = u.InteropMessagingUserFBID
+	}
 	old := memo.people[u.InteropMessagingUserFBID]
 	if old != nil && old.FullName == u.FullName && old.Username == u.Username && avatarPath(old.ProfilePicURL) == avatarPath(u.ProfilePicURL) {
 		return false
@@ -230,14 +242,13 @@ func cookieValues(c *instameow.Client) map[string]string {
 	return values
 }
 
-// newClient makes a client for a browser's cookies, as the bridge's getInstaClient does. Typing notices are left off:
-// the protocol has none, and it saves a second connection.
+// newClient makes a client for a browser's cookies, as the bridge's getInstaClient does.
 func newClient(values map[string]string) *instameow.Client {
 	c := instameow.NewClient(instameow.ClientParams{
 		Cookies:       cookieJar(values),
 		Log:           log.With().Str("component", "instameow").Logger(),
 		Settings:      exhttp.SensibleClientSettings,
-		DisableTyping: true,
+		DisableTyping: false,
 	})
 	c.SetEventHandler(func(ctx context.Context, evt slidetypes.ClientEvent) error { return onEvent(ctx, c, evt) })
 	return c
@@ -278,6 +289,9 @@ func resume(s *session) {
 	c := newClient(s.Cookies)
 	ctx, cancel := context.WithCancel(bg())
 	resetMemo(parsePersonID(s.Me))
+	memo.Lock()
+	memo.myIGID = s.IGID
+	memo.Unlock()
 	mu.Lock()
 	sess, cli, loaded, connected, refused = s, c, false, false, 0
 	runCtx, stopRun = ctx, cancel
@@ -341,6 +355,7 @@ func adopt(c *instameow.Client, user *types.PolarisViewer) bool {
 	}
 	memo.Lock()
 	memo.me = parsePersonID(sess.Me)
+	memo.myIGID = sess.IGID
 	memo.Unlock()
 	loaded = true
 	return true
@@ -405,6 +420,9 @@ func signIn(ctx context.Context, given map[string]string) (any, error) {
 	}
 	live, cancel := context.WithCancel(bg())
 	resetMemo(me)
+	memo.Lock()
+	memo.myIGID = s.IGID
+	memo.Unlock()
 	mu.Lock()
 	sess, cli, loaded, connected, refused = s, c, true, false, 0
 	runCtx, stopRun = live, cancel
@@ -577,8 +595,48 @@ func onEvent(ctx context.Context, c *instameow.Client, evt slidetypes.ClientEven
 		go restart(c)
 	case *slidetypes.Delta:
 		onDelta(ctx, c, e)
+	case *slidetypes.TypingNotification:
+		if fields, ok := typingEvent(e); ok {
+			event("typing", fields)
+		}
 	}
 	return nil
+}
+
+// typingEvent turns Instagram's typing notification into the protocol's `typing` event fields, resolving the long
+// thread id and profile sender id to the protocol's chat and person ids and ignoring the signed-in account.
+func typingEvent(e *slidetypes.TypingNotification) (map[string]any, bool) {
+	if e == nil || e.ThreadID == "" || e.SenderID == 0 {
+		return nil, false
+	}
+	igid := strconv.FormatInt(e.SenderID, 10)
+	memo.Lock()
+	me := memo.me
+	myIGID := memo.myIGID
+	chat := memo.byLong[e.ThreadID]
+	if chat == "" {
+		if _, ok := memo.threads[e.ThreadID]; ok {
+			chat = e.ThreadID
+		}
+	}
+	from := memo.byIGID[igid]
+	if from == 0 {
+		if _, ok := memo.people[e.SenderID]; ok {
+			from = e.SenderID
+		}
+	}
+	memo.Unlock()
+	if chat == "" || from == 0 {
+		return nil, false
+	}
+	if (myIGID != "" && igid == myIGID) || (me != 0 && (from == me || e.SenderID == me)) {
+		return nil, false
+	}
+	fields := map[string]any{"chat": chat, "from": personID(from)}
+	if e.ActivityStatus == 0 {
+		fields["stop"] = true
+	}
+	return fields, true
 }
 
 // refresh asks Instagram for a thread again and says it as a `chat`.
@@ -669,6 +727,9 @@ func onDelta(ctx context.Context, c *instameow.Client, d *slidetypes.Delta) {
 		}
 	case *slidetypes.DeleteThreadEvent:
 		memo.Lock()
+		if th := memo.threads[chat]; th != nil && th.long != "" {
+			delete(memo.byLong, th.long)
+		}
 		delete(memo.threads, chat)
 		memo.Unlock()
 	}
@@ -721,6 +782,12 @@ func absorbThread(c *instameow.Client, t *slidetypes.ThreadInfo, emit bool) map[
 	}
 	th.first = false
 	th.long = cmp.Or(t.ThreadID, th.long)
+	if th.long != "" {
+		if memo.byLong == nil {
+			memo.byLong = map[string]string{}
+		}
+		memo.byLong[th.long] = t.ID
+	}
 	th.key = cmp.Or(t.ThreadKey, th.key)
 	th.group = isGroup(t)
 	me := memo.me
@@ -1044,6 +1111,24 @@ func markRead(ctx context.Context, to, id string) error {
 		Data:     slidetypes.MarkReadData{MessageID: id, MessageTimestampMS: jsontime.UnixMilliString{Time: time.UnixMilli(ts)}},
 	}); err != nil {
 		log.Warn().Err(err).Msg("Instagram did not confirm the seen mark")
+	}
+	return nil
+}
+
+// sendTyping tells Instagram that the signed-in person is typing in [to].
+func sendTyping(ctx context.Context, to string) error {
+	if t, ok := known(to); ok && t.first {
+		return nil
+	}
+	c, err := client()
+	if err != nil {
+		return err
+	}
+	if to == "" {
+		return errors.New("no chat was named")
+	}
+	if err := c.SetTyping(ctx, to, true); err != nil {
+		return fail("Instagram did not send the typing notice", err)
 	}
 	return nil
 }

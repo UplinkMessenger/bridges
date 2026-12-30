@@ -58,6 +58,6 @@ Test: `go test ./...` (nothing in the tests reaches Meta).
 - Read marks in ordinary chats are times, not messages: `receipt.id` is the newest message the helper has seen at
   or before that time, and empty where it has seen none (`ts` is always there).
 - The connection state kept in `session.json` is not used to connect faster yet.
-- Editing a sent message, typing marks, polls, mentions, creating chats, accepting a message request other than by
+- Editing a sent message, polls, mentions, creating chats, accepting a message request other than by
   answering it, blocking, and Marketplace or community threads as anything more than chats.
 - View-once pictures in ordinary chats are left to Messenger, on purpose.

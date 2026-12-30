@@ -71,5 +71,13 @@ func openDirect(ctx context.Context, who string) (map[string]string, error) {
 	if ids == nil || ids.ShortID == "" {
 		return nil, errors.New("Instagram returned no conversation")
 	}
+	if ids.LongID != "" {
+		memo.Lock()
+		if memo.byLong == nil {
+			memo.byLong = map[string]string{}
+		}
+		memo.byLong[ids.LongID] = ids.ShortID
+		memo.Unlock()
+	}
 	return map[string]string{"id": ids.ShortID}, nil
 }

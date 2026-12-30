@@ -20,9 +20,10 @@
 //	{"id":13,"op":"download","mxc":"mxc://…","file":{…},"path":"…","thumb":false} → null once written
 //	{"id":14,"op":"join","room":"!r:s"} / {"op":"leave","room":"!r:s"}    → null
 //	{"id":15,"op":"logout"}                                               → null; everything forgotten
+//	{"id":16,"op":"typing","to":"!r:s"}                                   → null
 //
 // Answers: {"id":1,"ok":true,"result":…} or {"id":1,"ok":false,"error":"…"}. Events, unasked, each with "ev": ready,
-// synced, message, receipt, reaction, redacted, room, room_gone, logged_out.
+// synced, message, receipt, typing, reaction, redacted, room, room_gone, logged_out.
 package main
 
 import (
@@ -50,6 +51,7 @@ type request struct {
 	Token      string          `json:"token"`
 	Key        string          `json:"key"`
 	Room       string          `json:"room"`
+	To         string          `json:"to"`
 	From       string          `json:"from"`
 	Limit      int             `json:"limit"`
 	Text       string          `json:"text"`

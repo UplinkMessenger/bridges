@@ -42,6 +42,10 @@ func TestParseRequest(t *testing.T) {
 	if err != nil || !r.On || r.JID == "" {
 		t.Fatalf("block: %+v %v", r, err)
 	}
+	r, err = parseRequest([]byte(`{"id":17,"op":"typing","to":"15550100@s.whatsapp.net"}`))
+	if err != nil || r.ID != 17 || r.Op != "typing" || r.To != "15550100@s.whatsapp.net" {
+		t.Fatalf("typing: %+v %v", r, err)
+	}
 	if _, err := parseRequest([]byte(`{"id":1}`)); err == nil {
 		t.Fatal("a request without op was taken")
 	}
@@ -303,5 +307,130 @@ func TestWriteWholeLeavesNoPart(t *testing.T) {
 	}
 	if _, err := os.Stat(taken + ".part"); !os.IsNotExist(err) {
 		t.Fatalf("the .part is left: %v", err)
+	}
+}
+
+func TestChatPresenceTyping(t *testing.T) {
+	c := testClient(t)
+	c.Store.LID = types.NewJID("999888777", types.HiddenUserServer)
+
+	jo := types.NewJID("15550100", types.DefaultUserServer)
+	group := types.NewJID("120363000000000001", types.GroupServer)
+
+	// 1:1 composing with Sender == Chat.
+	m := chatPresenceMap(c, &events.ChatPresence{
+		MessageSource: types.MessageSource{Chat: jo, Sender: jo},
+		State:         types.ChatPresenceComposing,
+		Media:         types.ChatPresenceMediaText,
+	})
+	if m == nil || m["chat"] != "15550100@s.whatsapp.net" || m["from"] != "15550100@s.whatsapp.net" {
+		t.Fatalf("dm composing: %v", m)
+	}
+	if _, hasStop := m["stop"]; hasStop {
+		t.Fatalf("dm composing should not set stop: %v", m)
+	}
+
+	// 1:1 composing with empty Sender falls back to Chat.
+	m = chatPresenceMap(c, &events.ChatPresence{
+		MessageSource: types.MessageSource{Chat: jo},
+		State:         types.ChatPresenceComposing,
+	})
+	if m == nil || m["chat"] != "15550100@s.whatsapp.net" || m["from"] != "15550100@s.whatsapp.net" {
+		t.Fatalf("dm empty sender composing: %v", m)
+	}
+
+	// 1:1 paused sets stop: true.
+	m = chatPresenceMap(c, &events.ChatPresence{
+		MessageSource: types.MessageSource{Chat: jo, Sender: jo},
+		State:         types.ChatPresencePaused,
+	})
+	if m == nil || m["chat"] != "15550100@s.whatsapp.net" || m["from"] != "15550100@s.whatsapp.net" || m["stop"] != true {
+		t.Fatalf("dm paused: %v", m)
+	}
+
+	// Group composing & paused.
+	m = chatPresenceMap(c, &events.ChatPresence{
+		MessageSource: types.MessageSource{Chat: group, Sender: jo, IsGroup: true},
+		State:         types.ChatPresenceComposing,
+	})
+	if m == nil || m["chat"] != "120363000000000001@g.us" || m["from"] != "15550100@s.whatsapp.net" {
+		t.Fatalf("group composing: %v", m)
+	}
+	if _, hasStop := m["stop"]; hasStop {
+		t.Fatalf("group composing should not set stop: %v", m)
+	}
+	m = chatPresenceMap(c, &events.ChatPresence{
+		MessageSource: types.MessageSource{Chat: group, Sender: jo, IsGroup: true},
+		State:         types.ChatPresencePaused,
+	})
+	if m == nil || m["chat"] != "120363000000000001@g.us" || m["from"] != "15550100@s.whatsapp.net" || m["stop"] != true {
+		t.Fatalf("group paused: %v", m)
+	}
+
+	// Broadcast and newsletter chats are ignored.
+	for _, ignored := range []types.JID{
+		types.StatusBroadcastJID,
+		types.NewJID("123456", types.NewsletterServer),
+	} {
+		if got := chatPresenceMap(c, &events.ChatPresence{
+			MessageSource: types.MessageSource{Chat: ignored, Sender: jo},
+			State:         types.ChatPresenceComposing,
+		}); got != nil {
+			t.Fatalf("chat %s was not ignored: %v", ignored, got)
+		}
+	}
+
+	// Own JID (IsFromMe, own PN with/without AD suffix, own LID, self chat with empty Sender) is ignored.
+	ownWithDevice := types.JID{User: "15550100199", Device: 2, Server: types.DefaultUserServer}
+	ownLID := types.NewJID("999888777", types.HiddenUserServer)
+	for _, evt := range []*events.ChatPresence{
+		{MessageSource: types.MessageSource{Chat: jo, Sender: jo, IsFromMe: true}, State: types.ChatPresenceComposing},
+		{MessageSource: types.MessageSource{Chat: group, Sender: *c.Store.ID, IsGroup: true}, State: types.ChatPresenceComposing},
+		{MessageSource: types.MessageSource{Chat: group, Sender: ownWithDevice, IsGroup: true}, State: types.ChatPresenceComposing},
+		{MessageSource: types.MessageSource{Chat: group, Sender: ownLID, IsGroup: true}, State: types.ChatPresenceComposing},
+		{MessageSource: types.MessageSource{Chat: *c.Store.ID}, State: types.ChatPresenceComposing},
+	} {
+		if got := chatPresenceMap(c, evt); got != nil {
+			t.Fatalf("own typing emitted: %v", got)
+		}
+	}
+
+	// Group with empty sender or unknown state is ignored.
+	if got := chatPresenceMap(c, &events.ChatPresence{
+		MessageSource: types.MessageSource{Chat: group, IsGroup: true},
+		State:         types.ChatPresenceComposing,
+	}); got != nil {
+		t.Fatalf("group without sender emitted: %v", got)
+	}
+	if got := chatPresenceMap(c, &events.ChatPresence{
+		MessageSource: types.MessageSource{Chat: jo, Sender: jo},
+		State:         types.ChatPresence("other"),
+	}); got != nil {
+		t.Fatalf("unknown state emitted: %v", got)
+	}
+}
+
+func TestTypingOpErrors(t *testing.T) {
+	// Unlinked returns errNotLinked.
+	if _, err := do(request{ID: 17, Op: "typing", To: "15550100@s.whatsapp.net"}); !errors.Is(err, errNotLinked) {
+		t.Fatalf("unlinked typing: %v, want %v", err, errNotLinked)
+	}
+
+	// Linked but disconnected: invalid chat fails parseJID, valid chat fails ErrNotConnected.
+	c := testClient(t)
+	mu.Lock()
+	prev := cli
+	cli = c
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		cli = prev
+		mu.Unlock()
+	})
+	if _, err := do(request{ID: 18, Op: "typing", To: "nope"}); err == nil {
+		t.Fatal("invalid chat accepted")
+	}
+	if _, err := do(request{ID: 19, Op: "typing", To: "15550100@s.whatsapp.net"}); !errors.Is(err, whatsmeow.ErrNotConnected) {
+		t.Fatalf("disconnected typing: %v, want %v", err, whatsmeow.ErrNotConnected)
 	}
 }

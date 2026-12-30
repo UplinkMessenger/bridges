@@ -53,6 +53,9 @@ page is what is Messenger's own.
   direct thread and resolves its transport before exposing the conversation to the app.
 - `read`: `{"id": 8, "op": "read", "to": "<chat>", "upto": "<message id>"}`. `upto` is optional; without it the chat
   is marked read up to now.
+- `typing`: `{"id": 13, "op": "typing", "to": "<chat>"}` → `null` (both ordinary and end-to-end encrypted chats).
+  Incoming `typing` events carry `{"chat", "from"}`, with `"stop": true` when Messenger signals the sender stopped
+  typing; never emitted for the signed-in account.
 - `chat` events and `chats` carry two more fields: `encrypted` (bool) and `folder` (Messenger's own: `inbox`,
   `pending` for a message request, `archived`, `e2ee_cutover`, …). `unread` is exact only where Messenger gives a
   count, and 1 elsewhere for "something waits".

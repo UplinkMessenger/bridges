@@ -53,6 +53,7 @@ All are Instagram's own, as strings.
   sent as a message after it; the answer is the file's `{"id", "ts"}`. 100 MB at most.
 - `read`: `to`, optional `upto` (the id of the newest message read; without it, the newest the helper has met in the
   thread).
+- `typing`: `to` (chat id). Tells Instagram the person is typing in that chat.
 - `react`: one reaction a person a message; a new one replaces the old. `remove: true` takes it off.
 - `delete`: unsends the person's own message for everyone.
 - `download`: `pointer` as a message's `media` gave it (`{"url", "mime"}`), `path`. Works without a session.
@@ -68,6 +69,8 @@ All are Instagram's own, as strings.
   run); `ts` (ms) is the time itself and is always there. `kind` is always `read`. A receipt `from` the person's own
   id means they read the thread elsewhere.
 - `reaction` with `remove: true` may come with an empty `emoji`.
+- `typing`: `{"chat", "from"}` when someone else starts typing in a known chat, and `{"chat", "from", "stop": true}`
+  when Instagram signals they stopped. Never emitted for the signed-in account.
 - `chat` and `name` are said again, with `avatar` set, once a picture has been fetched; first with `avatar: null`.
 
 ## Files
@@ -81,5 +84,5 @@ Instagram gives them. Avatars are fetched by the helper into `avatars/`; an `ava
 ## Not supported
 
 See README.md, "Not yet". Each is an error in words from its op, or simply not said: the inbox beyond its first
-page, message requests, editing, typing notices, group changes, `delivered` receipts, seen-once
+page, message requests, editing, group changes, `delivered` receipts, seen-once
 media.

@@ -794,6 +794,19 @@ func (b *book) apply(tbl *table.LSTable) applied {
 	for _, row := range tbl.LSMarkThreadReadV2 {
 		selfRead(row.ThreadKey, row.LastReadWatermarkTimestampMs)
 	}
+	for _, row := range tbl.LSUpdateTypingIndicator {
+		if row.ThreadKey == 0 || row.SenderId == 0 || row.SenderId == b.me {
+			continue
+		}
+		fields := map[string]any{
+			"chat": idString(b.key(row.ThreadKey)),
+			"from": idString(row.SenderId),
+		}
+		if !row.IsTyping {
+			fields["stop"] = true
+		}
+		out = append(out, ev{"typing", fields})
+	}
 
 	keys := make([]int64, 0, len(touched))
 	for k := range touched {

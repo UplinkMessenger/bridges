@@ -21,10 +21,11 @@
 //	{"id":14,"op":"block","jid":"…","on":true}                → null
 //	{"id":15,"op":"blocked"}                                  → [{"jid","name","number","avatar"}…]
 //	{"id":16,"op":"group_info","to":"<group jid>"}            → the group in full
+//	{"id":17,"op":"typing","to":"…"}                          → null
 //
 // Answers: {"id":1,"ok":true,"result":…} or {"id":1,"ok":false,"error":"…"}. Events, unasked, each with "ev": ready,
-// qr, pair_code, linked, link_failed, connected, disconnected, message, history, receipt, reaction, deleted, contacts,
-// name, group, unlinked.
+// qr, pair_code, linked, link_failed, connected, disconnected, message, history, receipt, reaction, deleted, typing,
+// contacts, name, group, unlinked.
 package main
 
 import (
@@ -504,6 +505,12 @@ func do(r request) (any, error) {
 		}
 		_, err = c.SendMessage(ctx, chat, c.BuildRevoke(chat, types.EmptyJID, r.Target))
 		return nil, err
+	case "typing":
+		to, err := parseJID(r.To)
+		if err != nil {
+			return nil, err
+		}
+		return nil, c.SendChatPresence(ctx, to, types.ChatPresenceComposing, types.ChatPresenceMediaText)
 	case "download":
 		msg, err := parsePointer(r.Pointer)
 		if err != nil {
@@ -1187,6 +1194,10 @@ func onEvent(c *whatsmeow.Client, raw any) {
 			}
 			event("receipt", map[string]any{"chat": chatID(c, evt.Chat).String(), "from": chatID(c, evt.Sender).String(), "ids": ids, "kind": kind})
 		}
+	case *events.ChatPresence:
+		if m := chatPresenceMap(c, evt); m != nil {
+			event("typing", m)
+		}
 	case *events.PushName:
 		event("name", map[string]any{"jid": chatID(c, evt.JID).String(), "name": evt.NewPushName, "number": number(chatID(c, evt.JID)), "avatar": nil})
 	case *events.Contact:
@@ -1230,6 +1241,58 @@ func announceGroup(c *whatsmeow.Client, jid types.JID, changed bool) {
 		}
 		event("group", describeGroup(ctx, c, g, true))
 	}()
+}
+
+// chatPresenceMap turns a WhatsApp chat state update (typing / paused) into the app's "typing" event fields, or nil
+// when it should be ignored (broadcasts, newsletters, own account, or unknown state).
+func chatPresenceMap(c *whatsmeow.Client, evt *events.ChatPresence) map[string]any {
+	if evt == nil || evt.Chat.IsEmpty() || evt.Chat.Server == types.BroadcastServer || evt.Chat.Server == types.NewsletterServer {
+		return nil
+	}
+	if evt.IsFromMe {
+		return nil
+	}
+	chatJID := chatID(c, evt.Chat)
+	senderJID := evt.Sender
+	if senderJID.IsEmpty() {
+		if chatJID.Server == types.GroupServer {
+			return nil
+		}
+		senderJID = chatJID
+	} else {
+		senderJID = chatID(c, senderJID)
+	}
+	if isOwnJID(c, senderJID) {
+		return nil
+	}
+	switch evt.State {
+	case types.ChatPresenceComposing:
+		return map[string]any{"chat": chatJID.String(), "from": senderJID.String()}
+	case types.ChatPresencePaused:
+		return map[string]any{"chat": chatJID.String(), "from": senderJID.String(), "stop": true}
+	}
+	return nil
+}
+
+// isOwnJID reports whether [jid] matches this linked account's own JID or LID.
+func isOwnJID(c *whatsmeow.Client, jid types.JID) bool {
+	if c == nil || c.Store == nil || jid.IsEmpty() {
+		return false
+	}
+	jid = jid.ToNonAD()
+	if c.Store.ID != nil {
+		own := c.Store.ID.ToNonAD()
+		if jid.User != "" && jid.User == own.User && jid.Server == own.Server {
+			return true
+		}
+	}
+	if !c.Store.LID.IsEmpty() {
+		ownLID := c.Store.LID.ToNonAD()
+		if jid.User != "" && jid.User == ownLID.User && jid.Server == ownLID.Server {
+			return true
+		}
+	}
+	return false
 }
 
 // message turns a message WhatsApp sent this device into the app's event: a message, a reaction or a delete.

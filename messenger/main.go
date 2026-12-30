@@ -18,9 +18,10 @@
 //	{"id":10,"op":"delete","to":"…","target":"mid.$…"}       → null (your own message, unsent for everyone)
 //	{"id":11,"op":"download","pointer":{…},"path":"…"}       → null once written
 //	{"id":12,"op":"who","who":"…"}                           → {"id","name","handle","avatar"}
+//	{"id":13,"op":"typing","to":"…"}                         → null
 //
 // Answers: {"id":1,"ok":true,"result":…} or {"id":1,"ok":false,"error":"…"}. Events, unasked, each with "ev": ready,
-// linked, unlinked, connected, disconnected, chat, message, edited, deleted, reaction, receipt, name.
+// linked, unlinked, connected, disconnected, chat, message, edited, deleted, reaction, receipt, typing, name.
 package main
 
 import (
@@ -937,6 +938,8 @@ func do(r request) (any, error) {
 		return sendMedia(ctx, c, b, r)
 	case "read":
 		return nil, read(ctx, c, b, r.To, r.Upto)
+	case "typing":
+		return nil, typing(ctx, c, b, r.To)
 	case "react":
 		return nil, react(ctx, c, b, r.To, r.Target, r.Emoji, r.Remove)
 	case "delete":

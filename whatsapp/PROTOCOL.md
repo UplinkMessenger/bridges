@@ -34,6 +34,7 @@ Every request has `id` (a number the app picks) and `op`. Each is answered by on
 | `read` | `to`, `author` (the sender's JID; in a group needed), `ids` (message ids) | `null`: read receipts sent |
 | `react` | `to`, `author` (the target's sender; empty for your own), `target` (message id), `emoji`, `remove` | `null` |
 | `delete` | `to`, `target` | `null`: your own message deleted for everyone |
+| `typing` | `to` (a JID or a phone number) | `null`: typing indicator sent |
 | `download` | `pointer` (as a `message` gave it: the object, or that object as a string), `path` | `null` once written to `path` |
 | `who` | `jid` | `{"jid", "name", "number", "avatar"}` (avatar: a cached file of their profile picture, or null) |
 | `block` | `jid`, `on` (true blocks, false unblocks) | `null`: on WhatsApp itself |
@@ -57,6 +58,7 @@ Every request has `id` (a number the app picks) and `op`. Each is answered by on
 | `receipt` | `chat`, `from`, `ids`, `kind` (`delivered` or `read`) |
 | `reaction` | `chat`, `from`, `target_id`, `target_mine`, `emoji`, `remove` |
 | `deleted` | `chat`, `target_id` (deleted for everyone by its author) |
+| `typing` | `chat`, `from`, optional `stop` (`true` when typing stopped) |
 | `contacts` | `list`: contacts as WhatsApp's sync changes them |
 | `name` | `jid`, `name`, `number`, `avatar`: a push name met in a message or a history sync |
 | `group` | a group as `groups` gives it, when joined, changed or first written in this run |

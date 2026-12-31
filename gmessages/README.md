@@ -15,3 +15,18 @@ The session (the keys from pairing) is kept in the folder Uplink gives it (`--di
 Everything stays on the computer: nothing is sent anywhere but to Google, as messages.google.com does.
 
 Build: `go build -o gmsidecar .` (Go 1.26.12 or later, which go.mod names).
+
+## Google account pairing
+
+The app requests verification through the browser step bundled with the
+pinned version of [libgm](https://github.com/mautrix/gmessages/tree/9c9295b99c3d/pkg/libgm).
+The browser result belongs to the current attempt. It stays separate from saved
+cookies, synchronized sign-ins and logs. A failed check stops that attempt.
+On success the user must still approve the matching emoji in Google Messages on
+their phone. On devices without the browser step, an account requiring that
+check can use Uplink's Android phone link after pairing on the phone.
+
+Build the companion resource with the app's
+`tool/build/gmessages-verification.sh`. Its source is the unmodified
+`pkg/libgm/botguard.js` in the module named by go.mod. It is covered by the
+same AGPL-3.0 license as the connector.

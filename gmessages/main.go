@@ -212,7 +212,7 @@ func onEvent(raw any) {
 		}
 		mu.Unlock()
 		event("connected", nil)
-	case *events.AuthTokenRefreshed:
+	case *events.AuthTokenRefreshed, *events.CookiesUpdated:
 		mu.Lock()
 		saveSession()
 		mu.Unlock()
@@ -262,6 +262,10 @@ func onEvent(raw any) {
 // unpaired forgets the session, in memory and on disk, and tells Uplink why.
 func unpaired(why string) {
 	mu.Lock()
+	if pairing != nil {
+		pairing()
+		pairing = nil
+	}
 	if cli != nil {
 		cli.Disconnect()
 	}
@@ -494,7 +498,7 @@ func do(r request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		body, err := c.DownloadMedia(ctx, r.Media, key)
+		body, _, err := c.DownloadMedia(ctx, r.Media, key)
 		if err != nil {
 			return nil, err
 		}
@@ -598,6 +602,11 @@ func pair() error {
 				// Google Messages keeps the pairing a moment before the session may connect again.
 				time.Sleep(2 * time.Second)
 				mu.Lock()
+				if ctx.Err() != nil {
+					mu.Unlock()
+					return
+				}
+				pairing = nil
 				auth = a
 				saveSession()
 				connect()
@@ -621,73 +630,6 @@ func pair() error {
 		c.Disconnect()
 	}()
 	return nil
-}
-
-// pairGoogle pairs by the person's Google account, from the cookies of a browser signed in to it (messages.google.com
-// /web/config, in a private window): Google Messages on the phone shows emoji, and the person taps the one this says
-// ("emoji"). Then the session, cookies and all, is kept and the client connected ("paired").
-func pairGoogle(cookies map[string]string) error {
-	need := []string{"SID", "HSID", "SSID", "OSID", "APISID", "SAPISID"}
-	for _, n := range need {
-		if cookies[n] == "" {
-			return fmt.Errorf("the sign-in is missing the %s cookie: copy the whole request again", n)
-		}
-	}
-	mu.Lock()
-	if pairing != nil {
-		pairing()
-	}
-	if cli != nil {
-		cli.Disconnect()
-	}
-	a := libgm.NewAuthData()
-	a.SetCookies(cookies)
-	c := libgm.NewClient(a, nil, log, exhttp.SensibleClientSettings)
-	c.SetEventHandler(onEvent)
-	ctx, cancel := context.WithCancel(context.Background())
-	pairing = cancel
-	mu.Unlock()
-	go func() {
-		defer guard("background")
-		defer cancel()
-		err := c.DoGaiaPairing(ctx, func(emoji string) {
-			say(map[string]any{"ev": "emoji", "emoji": emoji})
-		})
-		if err != nil {
-			c.Disconnect()
-			say(map[string]any{"ev": "pair_failed", "why": gaiaWhy(err)})
-			return
-		}
-		mu.Lock()
-		auth, cli = a, c
-		saveSession()
-		mu.Unlock()
-		event("paired", nil)
-		// Connected as soon as libgm's own reconnect is up, whether or not its alert comes (it may have come already).
-		go func() {
-			defer guard("background")
-			for i := 0; i < 30; i++ {
-				time.Sleep(time.Second)
-				if c.IsConnected() && c.IsLoggedIn() {
-					event("connected", nil)
-					return
-				}
-			}
-		}()
-	}()
-	return nil
-}
-
-// gaiaWhy is a Google-account pairing's failure in words a person can act on.
-func gaiaWhy(err error) string {
-	switch {
-	case errors.Is(err, libgm.ErrNoDevicesFound):
-		return "Google found no phone with Google Messages signed in to this account"
-	case errors.Is(err, context.Canceled):
-		return "Pairing was stopped"
-	default:
-		return "Google didn't accept the pairing (" + err.Error() + "). Sign in again in a new private window and copy the request again."
-	}
 }
 
 // conversation is a conversation as Uplink reads it: its people, last line and flags. "time" is in milliseconds

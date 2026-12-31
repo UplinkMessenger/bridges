@@ -21,14 +21,14 @@ type googlePairer interface {
 	FinishGaiaPairing(context.Context, *libgm.PairingSession) (string, error)
 }
 
-func pairAccount(ctx context.Context, c googlePairer, show func(string)) error {
+func pairAccount(ctx context.Context, c googlePairer, verification *libgm.BotGuardToken, show func(string)) error {
 	if err := c.FetchConfig(ctx); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	emoji, session, err := c.StartGaiaPairing(ctx, ctx, nil)
+	emoji, session, err := c.StartGaiaPairing(ctx, ctx, verification)
 	if err != nil {
 		return err
 	}
@@ -40,7 +40,18 @@ func pairAccount(ctx context.Context, c googlePairer, show func(string)) error {
 	return err
 }
 
-func pairGoogle(cookies map[string]string) error {
+// This is the pre-pairing browser verification supported by libgm. Its
+// result belongs only to this interactive attempt, never the saved cookies.
+// Reject missing or failed verification without retrying as an ordinary login.
+func pairGoogleVerified(cookies map[string]string, response string) error {
+	verification, err := libgm.ParseBotGuardToken(response)
+	if err != nil || verification == nil {
+		return errors.New("Google couldn’t complete verification in the sign-in window. No pairing request was sent.")
+	}
+	return pairGoogle(cookies, verification)
+}
+
+func pairGoogle(cookies map[string]string, verification *libgm.BotGuardToken) error {
 	for _, name := range libgm.RequiredCookies {
 		if cookies[name] == "" {
 			return fmt.Errorf("the sign-in is missing the %s cookie: copy the whole request again", name)
@@ -65,7 +76,7 @@ func pairGoogle(cookies map[string]string) error {
 		defer cancel()
 		wait, stop := context.WithTimeout(ctx, 3*time.Minute)
 		defer stop()
-		err := pairAccount(wait, c, func(emoji string) {
+		err := pairAccount(wait, c, verification, func(emoji string) {
 			mu.Lock()
 			defer mu.Unlock()
 			if ctx.Err() == nil {
@@ -81,7 +92,11 @@ func pairGoogle(cookies map[string]string) error {
 		}
 		pairing = nil
 		if err != nil {
-			say(map[string]any{"ev": "pair_failed", "why": gaiaWhy(err)})
+			why := gaiaWhy(err)
+			if verification != nil && errors.Is(err, events.ErrAttestationRequired) {
+				why = "Google didn’t accept the security check. It stopped pairing before the emoji. You can still use Google Messages for web in your browser."
+			}
+			say(map[string]any{"ev": "pair_failed", "why": why})
 			return
 		}
 		if cli != nil {
@@ -103,7 +118,7 @@ func gaiaWhy(err error) string {
 	var httpErr events.HTTPError
 	switch {
 	case errors.Is(err, events.ErrAttestationRequired):
-		return "Google needs an extra security check for this sign-in. Open Google Messages on your phone and check Device pairing. Copying the same request again won’t complete the check."
+		return "Google requires a security check before it can show a pairing emoji. Uplink can’t complete this check. You can still use Google Messages for web in your browser. That pairs the browser separately."
 	case errors.Is(err, events.ErrCallerNoPermission):
 		return "Google declined pairing with Uplink. Check the account under Device pairing in Google Messages. If it works in Messages for web, use that session for now."
 	case errors.Is(err, events.ErrInvalidCredentials):

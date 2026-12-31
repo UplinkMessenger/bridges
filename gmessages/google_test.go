@@ -17,6 +17,7 @@ type scriptedGoogle struct {
 	steps                          []string
 	configErr, startErr, finishErr error
 	session                        *libgm.PairingSession
+	verified                       *libgm.BotGuardToken
 }
 
 func (g *scriptedGoogle) FetchConfig(context.Context) error {
@@ -25,6 +26,7 @@ func (g *scriptedGoogle) FetchConfig(context.Context) error {
 }
 func (g *scriptedGoogle) StartGaiaPairing(ctx, bg context.Context, proof *libgm.BotGuardToken) (string, *libgm.PairingSession, error) {
 	g.steps = append(g.steps, "start")
+	g.verified = proof
 	if ctx.Err() != nil || bg.Err() != nil {
 		return "", nil, context.Canceled
 	}
@@ -55,7 +57,7 @@ func TestAccountPairingSequence(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &tt.c
-			err := pairAccount(t.Context(), c, func(emoji string) { c.steps = append(c.steps, emoji) })
+			err := pairAccount(t.Context(), c, nil, func(emoji string) { c.steps = append(c.steps, emoji) })
 			if !reflect.DeepEqual(c.steps, tt.want) {
 				t.Fatalf("steps: %v, want %v", c.steps, tt.want)
 			}
@@ -83,7 +85,7 @@ func TestGooglePermissionDetails(t *testing.T) {
 		in   error
 		want string
 	}{
-		{check, "security check"},
+		{check, "security check before it can show a pairing emoji"},
 		{denied, "declined pairing"},
 		{*denied.HTTP, "declined this sign-in"},
 		{libgm.ErrPairingInitTimeout, "respond"},
@@ -103,8 +105,38 @@ func TestCancelledAccountDoesNotStartPairing(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	c := new(scriptedGoogle)
-	err := pairAccount(ctx, c, func(string) { t.Fatal("stale emoji") })
+	err := pairAccount(ctx, c, nil, func(string) { t.Fatal("stale emoji") })
 	if !errors.Is(err, context.Canceled) || len(c.steps) > 1 {
 		t.Fatal("cancelled pairing went ahead")
+	}
+}
+
+func TestVerificationPrecedesEmoji(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		c := new(scriptedGoogle)
+		if denied {
+			c.startErr = events.ErrAttestationRequired
+		}
+		verification := new(libgm.BotGuardToken)
+		err := pairAccount(t.Context(), c, verification, func(emoji string) { c.steps = append(c.steps, emoji) })
+		if c.verified != verification {
+			t.Fatal("lost browser verification")
+		}
+		if denied {
+			if !errors.Is(err, events.ErrAttestationRequired) || !reflect.DeepEqual(c.steps, []string{"config", "start"}) {
+				t.Fatal("denied verification must stop without a retry or emoji")
+			}
+		} else if err != nil || !reflect.DeepEqual(c.steps, []string{"config", "start", "🎈", "finish"}) {
+			t.Fatal("verification must still require the phone")
+		}
+	}
+}
+
+func TestInvalidVerificationIsPrivate(t *testing.T) {
+	for _, input := range []string{"", "private", `{"error":"private"}`, "{}"} {
+		_, err := do(request{Op: "pair_google_verified", Verification: input})
+		if err == nil || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "No pairing request") {
+			t.Fatal("invalid verification must fail closed without disclosing details")
+		}
 	}
 }

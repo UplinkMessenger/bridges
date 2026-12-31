@@ -67,6 +67,7 @@ type request struct {
 	Mime    string            `json:"mime"`
 	Name    string            `json:"name"`
 	Cookies map[string]string `json:"cookies"`
+	Verification string `json:"verification,omitempty"`
 }
 
 // dir holds session.json; takeover is the --takeover flag. out is standard output, one JSON object a line; outLock
@@ -317,7 +318,9 @@ func do(r request) (any, error) {
 	case "pair":
 		return nil, pair()
 	case "pair_google":
-		return nil, pairGoogle(r.Cookies)
+		return nil, pairGoogle(r.Cookies, nil)
+	case "pair_google_verified":
+		return nil, pairGoogleVerified(r.Cookies, r.Verification)
 	case "unpair":
 		// Google is told where it can be; what is kept here is forgotten either way (a session not yet connected, or one
 		// Google no longer answers for, used to stay on disk with its cookies).
